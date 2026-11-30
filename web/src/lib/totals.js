@@ -19,7 +19,7 @@
 // remain stable.
 
 import { round2 } from "./num.js";
-import { effectivePer, scaledText } from "./assembly.js";
+import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS } from "./assembly.js";
 import { laborFor } from "./labor.js";
 import { REPORT_SCHEMA } from "./takeoffConstants.ts";
 import { csvEsc as esc } from "./csv.js";
@@ -77,26 +77,47 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     const w = 1 + waste / 100;
     const cs = shapes.filter((s) => s.condition_id === c.id);
     const acc = { floor: 0, wall: 0, border: 0, lf: 0, ea: 0, perim: 0 };
-    for (const s of cs) accumulateRole(acc, s);
+    // Vanguard: each wall run's drywall and insulation SF at their own heights
+    // (drywall to 1' above the ceiling, insulation to its height — lib/assembly wallHeights)
+    let wallBoard = 0, wallInsul = 0, walls = 0;
+    for (const s of cs) {
+      accumulateRole(acc, s);
+      if (s.measure_role === "surface_area") {
+        const runLf = s.computed?.perimeter_lf || 0, hh = wallHeights(c, s.height_ft);
+        walls++;
+        wallBoard += hh.framing ? (s.computed?.area_sf || 0) * (hh.board / hh.framing) : runLf * hh.board;
+        wallInsul += hh.framing ? (s.computed?.area_sf || 0) * (hh.insul / hh.framing) : runLf * hh.insul;
+      }
+    }
     let { floor, wall, border, lf, ea, perim } = acc;
     // Seams are a property of the CUT LAYOUT, not of a role — they come in
     // pre-figured per shape and are summed here, then multiplied like every
     // other quantity: N identical units are N cuttings of the same layout.
     let seam = seamByShape ? cs.reduce((n, s) => n + (seamByShape.get(s.id) || 0), 0) : 0;
     floor *= mult; wall *= mult; border *= mult; lf *= mult; ea *= mult; seam *= mult; perim *= mult;
+    wallBoard *= mult; wallInsul *= mult;
     const total = floor + wall + border;
+    const boardTotal = walls ? floor + border + wallBoard : total;
+    const insulTotal = walls ? wallInsul : (c.insul_type ? total : 0);
+    const lines = (c.materials || []).filter((m) => m && m.name);
+    // insulation picked on the assembly but no insulation line in it: add the standard one
+    if (c.insul_type && INSUL_PRODUCTS[c.insul_type] && !lines.some((m) => lineHeight(m) === "insulation")) {
+      lines.push({ name: INSUL_PRODUCTS[c.insul_type].name, per: Number(c.insul_sf_per_bag) > 0 ? Number(c.insul_sf_per_bag) : INSUL_PRODUCTS[c.insul_type].per, basis: "area", unit: "bag", height: "insulation", note: "from the assembly's insulation setting" });
+    }
     // supporting materials: deterministic quantity = basis ÷ coverage, rounded up
     // to whole units (you buy whole buckets/bags). basis = this condition's measured
     // area (SF), linear (LF), count (EA), or figured seam length (LF — weld rod,
     // seam tape). Coverage comes off the product data sheet.
-    const materials = (c.materials || []).filter((m) => m && m.name).map((m) => {
-      const per = Math.max(0, effectivePer(m, c));   // Vanguard: board layers / stud O.C. adjust scaled lines
+    const materials = lines.map((m) => {
+      const per = Math.max(0, effectivePer(m, c));   // Vanguard: board layers / sides / stud O.C. adjust scaled lines
       const { name: mName, note: mNote } = scaledText(m, c);
-      const basisVal = m.basis === "linear" ? lf : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : total;
+      const lh = lineHeight(m);
+      const areaVal = lh === "board" ? boardTotal : lh === "insulation" ? insulTotal : total;
+      const basisVal = m.basis === "linear" ? lf : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : areaVal;
       let qty = per > 0 ? basisVal / per : 0;
       qty = m.round === false ? round2(qty) : Math.ceil(qty - 1e-9);
       // Vanguard: labor priced in the line's own unit (lib/labor.js)
-      const labor = laborFor(m, { sf: total, lf, ea, perim, qty, layers: c.board_layers });
+      const labor = laborFor(m, { sf: areaVal, lf, ea, perim, qty, layers: c.board_layers, sides: c.board_sides });
       return { name: mName, unit: m.unit || "", per, basis: m.basis || "area", round: m.round !== false, note: mNote, basis_qty: round2(basisVal), qty,
         ...(m.kind === "labor" ? { kind: "labor" } : {}), ...(labor || {}),
         // Vanguard: material cost from the catalog price (lib/materialCatalog.js)

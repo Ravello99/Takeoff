@@ -1,0 +1,56 @@
+// Wall inputs: drywall height (to deck / ceiling + 1' / custom, fire-rated to deck),
+// sides boarded, insulation type and height — and the materials that follow them.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { wallHeights, lineHeight, effectivePer } from "../src/lib/assembly.js";
+import { conditionTotals } from "../src/lib/totals.js";
+
+const wallShape = (lf: number, h: number) => ({ condition_id: "w", measure_role: "surface_area", height_ft: h, computed: { perimeter_lf: lf, area_sf: lf * h } });
+const W = (extra = {}) => ({
+  id: "w", finish_tag: "W1", measure: "wall", height_ft: 14, board_layers: 1,
+  materials: [
+    { name: "Stud 3-5/8\" 25ga @ 16\" o.c.", per: 1, basis: "linear", unit: "pc" },
+    { name: "Gypsum board 5/8\" Type X, 4×12", per: 21.82, basis: "area", unit: "sheet", scale: "layers", layers_base: 1, note: "1 layer each side" },
+    { name: "Joint compound (box)", per: 245, basis: "area", unit: "box" },
+  ],
+  ...extra,
+});
+
+test("drywall height: to deck, ceiling + 1', custom; fire-rated always to deck", () => {
+  assert.deepEqual(wallHeights({ height_ft: 14 }, 14), { framing: 14, board: 14, insul: 0 });
+  assert.equal(wallHeights({ height_ft: 14, board_to: "ceiling", ceiling_height_ft: 9 }, 14).board, 10);
+  assert.equal(wallHeights({ height_ft: 14, board_to: "ceiling", ceiling_height_ft: 9, board_above_ceiling_ft: 0 }, 14).board, 9);
+  assert.equal(wallHeights({ height_ft: 14, board_to: "ceiling", ceiling_height_ft: 9, fire_rated: true }, 14).board, 14);
+  assert.equal(wallHeights({ height_ft: 14, board_to: "custom", board_height_ft: 8 }, 14).board, 8);
+  assert.equal(wallHeights({ height_ft: 8, board_to: "ceiling", ceiling_height_ft: 9 }, 8).board, 8);   // never above the wall
+  assert.deepEqual(wallHeights({ height_ft: 14, board_to: "ceiling", ceiling_height_ft: 9, insul_type: "batt" }, 14), { framing: 14, board: 10, insul: 10 });
+  assert.equal(wallHeights({ height_ft: 14, insul_type: "sound", insul_height_ft: 9 }, 14).insul, 9);
+});
+
+test("lines follow their own height", () => {
+  assert.equal(lineHeight({ name: "Gypsum board 5/8\"" }), "board");
+  assert.equal(lineHeight({ name: "Joint tape, paper" }), "board");
+  assert.equal(lineHeight({ name: "Mineral wool insulation" }), "insulation");
+  assert.equal(lineHeight({ name: "Track 3-5/8\" 25ga" }), "framing");
+  assert.equal(lineHeight({ name: "Anything", height: "board" }), "board");
+});
+
+test("100 LF of 14' wall, drywall to ceiling (9') + 1': board and mud on 1,000 SF, studs on the full wall", () => {
+  const [t] = conditionTotals([W({ board_to: "ceiling", ceiling_height_ft: 9 })], [wallShape(100, 14)]);
+  assert.equal(t.wall_sf, 1400);
+  const q = Object.fromEntries(t.materials.map((m) => [m.name.split(" ")[0], m.qty]));
+  assert.equal(q.Gypsum, Math.ceil(1000 / 21.82));
+  assert.equal(q.Joint, Math.ceil(1000 / 245));
+  assert.equal(q.Stud, 100);
+  const [full] = conditionTotals([W()], [wallShape(100, 14)]);
+  assert.equal(full.materials.find((m) => m.name.startsWith("Gypsum"))!.qty, Math.ceil(1400 / 21.82));
+});
+
+test("one side boarded halves the board; two layers doubles it; insulation adds its line", () => {
+  const c = W({ board_sides: 1 });
+  assert.equal(effectivePer(c.materials[1], c), 43.64);
+  assert.equal(effectivePer(c.materials[1], W({ board_layers: 2 })), 10.91);
+  const [t] = conditionTotals([W({ insul_type: "mineral_wool", insul_height_ft: 10 })], [wallShape(100, 14)]);
+  const ins = t.materials.find((m) => /insulation/i.test(m.name))!;
+  assert.equal(ins.qty, Math.ceil(1000 / 59.7));
+});

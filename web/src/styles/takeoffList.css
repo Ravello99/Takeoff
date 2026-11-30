@@ -1,0 +1,18 @@
+/* Takeoffs panel — the simple list (Vanguard) */
+.tk-row { display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 9px; border-top: 1px solid var(--ink-faint); border-left: 3px solid transparent; cursor: pointer; user-select: none; }
+.tk-row:hover { background: var(--paper-shadow); }
+.tk-row.is-on { background: var(--tint-active, rgba(31, 92, 255, .07)); }
+.tk-row.is-hidden .tk-main, .tk-row.is-hidden .tk-dot { opacity: .45; }
+.tk-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; border: 1px solid rgba(0, 0, 0, .15); }
+.tk-main { flex: 1; min-width: 0; }
+.tk-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tk-line b { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk-qty { font-weight: 700; font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tk-none { font-weight: 400; color: var(--ink-muted); font-size: 12px; }
+.tk-sub { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--ink-muted); }
+.tk-desc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tk-sub > span:last-child { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tk-actions { display: none; gap: 2px; flex-shrink: 0; }
+.tk-row:hover .tk-actions, .tk-row.is-on .tk-actions { display: inline-flex; }
+.tk-actions button { border: 1px solid var(--ink-faint); background: var(--paper-bright); color: var(--ink-muted); cursor: pointer; font-size: 11px; padding: 2px 6px; line-height: 1.2; }
+.tk-actions button:hover { color: var(--ink); border-color: var(--ink-muted); }

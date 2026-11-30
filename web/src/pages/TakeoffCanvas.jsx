@@ -227,6 +227,7 @@ import { scoreRun, isWallModel, featureIndexMap, DROP_BELOW, DOUBT_BELOW } from 
 import { planJob, detectGrid, detectGridRaster, roomAngle, tileSizeFromText, bestTurn, fromGrid, fmtFtIn } from "../lib/ceilingGrid";
 import { findGridRooms } from "../lib/ceilingRooms";
 import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
+import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
 import { legendSamples, matchWallStyles } from "../lib/legendStyles";
@@ -421,6 +422,7 @@ export default function TakeoffCanvas() {
   const [schedOpen, setSchedOpen] = useState(false);   // AI tools → Read schedule (the project's own wall schedule → project assemblies)
   const [aiEnabled, setAiEnabled] = useState(false);
   const schedCacheRef = useRef(new Map());   // sheet key → { label, score, text, heading } — a page is searched once per session
+  const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Assemblies page
   const [ceilGrid, setCeilGrid] = useState(null);       // AI tools → Ceiling grid: { key, upp, rooms: [{ id, label, tag, tile, polyFt, polyPx, theta, mode, detected, note, holes }], reuse, sel }
   const [wallFind, setWallFind] = useState(null);       // Find walls review: { key, walls, map: tag → condition id | "", off: Set<wall id> }
   const [focusKey, setFocusKey] = useState("");         // panel of the last click — scale/calibrate target in group mode
@@ -9347,6 +9349,14 @@ export default function TakeoffCanvas() {
     dispatchShape({ type: "delete", ids: [mine[mine.length - 1].id], reason: "undo-last" });
   }
 
+  // a wall assembly's height from the project Assemblies page: the assembly AND
+  // every wall already taken off on it (SF = LF × the new height)
+  const setWallHeightEverywhere = (id, h) => {
+    updateCondById(id, { height_ft: h });
+    if (!(h > 0)) return;
+    setShapes((ss) => ss.map((s) => (s.condition_id === id && s.measure_role === "surface_area"
+      ? { ...s, height_ft: h, computed: { ...s.computed, area_sf: +((s.computed?.perimeter_lf || 0) * h).toFixed(2) } } : s)));
+  };
   const condById = Object.fromEntries(conditions.map((c) => [c.id, c]));
   // the assemblies this takeoff uses (any sheet) — the Takeoffs panel and the Assembly picker lead with these
   const usedCondIds = useMemo(() => new Set(shapes.map((sh) => sh.condition_id)), [shapes]);
@@ -10262,6 +10272,7 @@ export default function TakeoffCanvas() {
           { id: "theme-toggle", label: workspaceArrangement.look === "light" ? "Dark theme" : "Light theme", onSelect: () => workspacePrefs.update({ look: workspaceArrangement.look === "light" ? "graphite" : "light" }) },
         ]}
         presence={<PresenceChip bridge={store.syncBridge} />}
+        onProjectAssemblies={() => setProjAsmOpen((v) => !v)} projectAssembliesOpen={projAsmOpen}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
           {!conditions.length && <option value="">No assemblies</option>}
@@ -12976,6 +12987,7 @@ export default function TakeoffCanvas() {
           units={units}
           conditions={conditions}
           usedCondIds={usedCondIds}
+          onOpenAssemblies={() => setProjAsmOpen(true)}
           conditionEditProposals={conditionEditProposals} onAcceptConditionEdit={acceptConditionEdit} onRejectConditionEdit={rejectConditionEdit}
           collisionsByCond={scopeByCond} onLookAtCollision={lookAtCollision}
           activeCond={activeCond}
@@ -13062,6 +13074,16 @@ export default function TakeoffCanvas() {
         </div>
       )}
 
+      {projAsmOpen && !showReport && (
+        <ProjectAssemblies
+          conditions={conditions} shapes={shapes} usedCondIds={usedCondIds} templates={templates}
+          onUpdate={updateCondById}
+          onSetWallHeight={setWallHeightEverywhere}
+          onApplyTemplate={applyTemplate}
+          onMeasure={(id) => { activateCondition(id, { reassign: false }); setProjAsmOpen(false); }}
+          onClose={() => setProjAsmOpen(false)}
+        />
+      )}
       {showReport && (
         <ReportPanel
           projectName={projectName} onProjectName={setProjectName}

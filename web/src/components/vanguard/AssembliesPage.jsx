@@ -78,24 +78,12 @@ export default function AssembliesPage() {
   const [rowDrag, setRowDrag] = useState(null);
   const [newMat, setNewMat] = useState(null);
   const saveTimer = useRef({});
-  // Two sections: the assemblies actually taken off on projects (read from the
-  // projects themselves) and the company's pre-made ones (the editable library
-  // every new project starts with).
-  const [section, setSection] = useState(null);          // "takeoff" | "premade"
-  const [taken, setTaken] = useState(null);               // [{ project_id, project, takeoffs, sf, lf, assembly }]
-  const [takenSel, setTakenSel] = useState(0);
-  const [takenQuery, setTakenQuery] = useState("");
 
   useEffect(() => {
     Promise.all([api("GET", "/api/library/templates"), api("GET", "/api/library/materials")]).then(([t, m]) => {
       setTemplates(sanitizeTemplates(t.value || []));
       setLibrary(sanitizeMaterialLibrary(m.value || []));
     }, (e) => setError(e.message));
-    api("GET", "/api/library/takeoff-assemblies").then((r) => {
-      const list = r.assemblies || [];
-      setTaken(list);
-      setSection((sec) => sec || (list.length ? "takeoff" : "premade"));
-    }, () => { setTaken([]); setSection((sec) => sec || "premade"); });
   }, []);
 
   // autosave (debounced per library)
@@ -142,7 +130,7 @@ export default function AssembliesPage() {
   }, [library, libQuery]);
 
   if (error && !templates) return <main className="va-page"><p className="vp-error">{error}</p></main>;
-  if (!templates || !library || !section) return <main className="va-page"><p className="vp-muted">Loading assemblies…</p></main>;
+  if (!templates || !library) return <main className="va-page"><p className="vp-muted">Loading assemblies…</p></main>;
 
   const createAssembly = (measure) => {
     const n = templates.length;
@@ -157,8 +145,8 @@ export default function AssembliesPage() {
     <main className="va-page">
       <div className="va-head">
         <div>
-          <h1>Assemblies</h1>
-          <p className="vp-muted">Wall, ceiling and trim assemblies. <span className="va-status">{status}</span></p>
+          <h1>Pre-Made Assemblies</h1>
+          <p className="vp-muted">Your company set — every new project starts with a copy. Each project's own assemblies (heights, insulation, drywall height…) are set inside that project, under <strong>Assemblies</strong>. <span className="va-status">{status}</span></p>
         </div>
         {error && <p className="vp-error">{error}</p>}
       </div>
@@ -170,78 +158,6 @@ export default function AssembliesPage() {
         </div>
       )}
 
-      <div className="va-sections" role="tablist" aria-label="Assembly sections">
-        <button role="tab" aria-selected={section === "takeoff"} className={`va-section${section === "takeoff" ? " is-on" : ""}`} onClick={() => setSection("takeoff")}>
-          Takeoff Assemblies <span>{taken ? taken.length : "…"}</span>
-        </button>
-        <button role="tab" aria-selected={section !== "takeoff"} className={`va-section${section !== "takeoff" ? " is-on" : ""}`} onClick={() => setSection("premade")}>
-          Pre-Made Assemblies <span>{templates.length}</span>
-        </button>
-        <span className="vp-muted vp-small va-section-hint">{section === "takeoff" ? "What's been measured on your projects. Edit them inside the project; save a good one to Pre-Made to reuse it." : "Your company set — every new project starts with these."}</span>
-      </div>
-
-      {section === "takeoff" ? (() => {
-        const q = takenQuery.trim().toLowerCase();
-        const shown = (taken || []).map((x, i) => ({ x, i })).filter(({ x }) => !q || `${x.assembly.finish_tag} ${x.assembly.spec?.description || ""} ${x.project}`.toLowerCase().includes(q));
-        const byProject = [];
-        for (const it of shown) { let g = byProject[byProject.length - 1]; if (!g || g.id !== it.x.project_id) byProject.push((g = { id: it.x.project_id, name: it.x.project, items: [] })); g.items.push(it); }
-        const cur = taken?.[takenSel];
-        const a = cur?.assembly;
-        const inLibrary = a && templates.some((tp) => (tp.finish_tag || "").trim().toUpperCase() === (a.finish_tag || "").trim().toUpperCase());
-        const saveToPremade = () => {
-          const copy = JSON.parse(JSON.stringify(a));
-          delete copy.id; delete copy.variant_of; delete copy.materials_dropped;
-          if (inLibrary) copy.finish_tag = `${a.finish_tag} (${cur.project})`;
-          updateTemplates([...templates, copy]);
-          setStatus(`Saved ${copy.finish_tag} to Pre-Made Assemblies`);
-        };
-        return (
-          <div className="va-grid va-grid-two">
-            <aside className="va-col va-list">
-              <input className="va-search" placeholder="Search taken-off assemblies…" value={takenQuery} onChange={(e) => setTakenQuery(e.target.value)} aria-label="Search taken-off assemblies" />
-              <div className="va-scroll">
-                {taken && !taken.length && <p className="vp-muted vp-small" style={{ padding: "0 6px" }}>Nothing taken off yet. Assemblies show here once a project has measurements on them.</p>}
-                {byProject.map((g) => (
-                  <section key={g.id}>
-                    <h3>{g.name}</h3>
-                    {g.items.map(({ x, i }) => (
-                      <button key={i} className={`va-item${i === takenSel ? " is-on" : ""}`} onClick={() => setTakenSel(i)}>
-                        <ColorSwatch color={x.assembly.color} />
-                        <span><strong>{x.assembly.finish_tag}</strong><small>{x.takeoffs} takeoff{x.takeoffs === 1 ? "" : "s"}{x.sf ? ` · ${Math.round(x.sf).toLocaleString()} SF` : x.lf ? ` · ${Math.round(x.lf).toLocaleString()} LF` : ""}</small></span>
-                      </button>
-                    ))}
-                  </section>
-                ))}
-              </div>
-            </aside>
-            <section className="va-col va-editor">
-              {!a ? <p className="vp-muted">Choose an assembly on the left.</p> : (<>
-                <div className="va-editor-head">
-                  <div><h2 className="va-h2" style={{ margin: 0 }}>{a.finish_tag}</h2><span className="vp-muted vp-small">{cur.project} · {cur.takeoffs} takeoff{cur.takeoffs === 1 ? "" : "s"}{cur.sf ? ` · ${Math.round(cur.sf).toLocaleString()} SF` : ""}{cur.lf ? ` · ${Math.round(cur.lf).toLocaleString()} LF` : ""}</span></div>
-                  <div className="va-editor-actions">
-                    <a className="vp-btn vp-ghost" href={`/project/${cur.project_id}`}>Open project</a>
-                    <button className="vp-btn vp-primary" onClick={saveToPremade} title={inLibrary ? "A pre-made assembly already has this name — it's saved with the project name added" : "Copy it into the company set"}>Save to Pre-Made</button>
-                  </div>
-                </div>
-                {a.spec?.description && <p style={{ margin: "4px 0 12px" }}>{a.spec.description}</p>}
-                <div className="va-facts">
-                  {a.measure && <span><b>Type</b> {TYPES.find((ty) => ty.id === a.measure)?.one || a.measure}</span>}
-                  {a.height_ft ? <span><b>Height</b> {a.height_ft} ft</span> : null}
-                  {a.waste_pct != null && <span><b>Waste</b> {a.waste_pct}%</span>}
-                  {a.board_layers ? <span><b>Layers / side</b> {a.board_layers}</span> : null}
-                  {a.stud_oc_in ? <span><b>O.C.</b> {a.stud_oc_in}"</span> : null}
-                </div>
-                <h2 className="va-h2">Materials</h2>
-                {(a.materials || []).length === 0 ? <p className="vp-muted vp-small">No materials on this assembly.</p> : (
-                  <table className="va-labor-table va-taken-mats"><tbody>
-                    {a.materials.map((m, k) => <tr key={k}><td>{m.name}</td><td>{m.kind === "labor" ? "labor" : `1 ${m.unit || ""} per ${m.per ?? ""} ${m.basis === "linear" ? "LF" : m.basis === "count" ? "ea" : "SF"}`}</td><td className="vp-muted">{m.note || ""}</td></tr>)}
-                  </tbody></table>
-                )}
-              </>)}
-            </section>
-          </div>
-        );
-      })() : (
       <div className="va-grid">
         {/* ── assembly list ─────────────────────────────────────────────── */}
         <aside className="va-col va-list">
@@ -408,7 +324,6 @@ export default function AssembliesPage() {
           )}
         </aside>
       </div>
-      )}
     </main>
   );
 }

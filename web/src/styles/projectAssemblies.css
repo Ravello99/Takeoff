@@ -1,0 +1,52 @@
+/* Project Assemblies — the in-project assemblies table */
+.pa-root {
+  position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column;
+  background: var(--paper-bright); color: var(--ink); font-family: var(--f-body); font-size: 13px;
+}
+.pa-head { display: flex; justify-content: space-between; align-items: flex-start; padding: 16px 22px 8px; }
+.pa-head h2 { margin: 0 0 2px; font-size: 20px; }
+.pa-head p { margin: 0; }
+.pa-close { border: none; background: transparent; font-size: 24px; line-height: 1; cursor: pointer; color: var(--ink); padding: 2px 6px; }
+.pa-muted { color: var(--ink-muted); }
+.pa-bar { display: flex; align-items: center; gap: 10px; padding: 6px 22px 12px; border-bottom: 1px solid var(--ink-faint); flex-wrap: wrap; }
+.pa-seg { display: inline-flex; border: 1px solid var(--ink-faint); border-radius: 8px; overflow: hidden; }
+.pa-seg button { border: none; background: transparent; padding: 7px 12px; font: inherit; font-weight: 600; cursor: pointer; color: var(--ink); }
+.pa-seg button span { font-weight: 400; color: var(--ink-muted); margin-left: 4px; }
+.pa-seg button.is-on { background: var(--cobalt); color: var(--accent-contrast, #fff); }
+.pa-seg button.is-on span { color: inherit; opacity: .75; }
+.pa-search { padding: 7px 10px; border: 1px solid var(--ink-faint); border-radius: 8px; font: inherit; min-width: 220px; }
+.pa-add { position: relative; margin-left: auto; }
+.pa-btn { padding: 7px 12px; border: 1px solid var(--ink-faint); border-radius: 8px; background: var(--paper-bright); font: inherit; font-weight: 600; cursor: pointer; color: var(--ink); }
+.pa-add-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; width: 360px; max-height: 360px; overflow: auto; background: var(--paper-bright); border: 1px solid var(--ink-faint); box-shadow: var(--shadow-pop); padding: 4px; }
+.pa-add-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: none; background: transparent; cursor: pointer; text-align: left; font: inherit; color: var(--ink); }
+.pa-add-menu button:hover { background: var(--paper-shadow); }
+.pa-add-menu small { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-body { flex: 1; overflow: auto; padding: 8px 22px 30px; }
+.pa-body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-muted); margin: 16px 0 6px; }
+.pa-empty { padding: 30px 0; color: var(--ink-muted); }
+.pa-scroll { overflow-x: auto; }
+.pa-table { width: 100%; border-collapse: collapse; }
+.pa-table th { text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-muted); padding: 6px 8px; border-bottom: 1px solid var(--ink-faint); white-space: nowrap; }
+.pa-table td { padding: 7px 8px; border-bottom: 1px solid var(--ink-faint); vertical-align: middle; white-space: nowrap; }
+.pa-table tr:hover > td { background: rgba(31, 92, 255, 0.03); }
+.pa-r { text-align: right !important; }
+.pa-num { font-variant-numeric: tabular-nums; }
+.pa-num small { display: block; color: var(--ink-muted); font-size: 11px; }
+.pa-name { display: flex; align-items: center; gap: 8px; min-width: 220px; max-width: 320px; }
+.pa-expand { border: none; background: transparent; cursor: pointer; color: var(--ink-muted); width: 16px; padding: 0; }
+.pa-swatch { width: 12px; height: 12px; flex-shrink: 0; border-radius: 2px; display: inline-block; border: 1px solid rgba(0, 0, 0, .15); }
+.pa-tag { display: flex; flex-direction: column; min-width: 0; }
+.pa-tag b { font-size: 14px; }
+.pa-tag small { color: var(--ink-muted); overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+.pa-in { width: 58px; padding: 5px 6px; border: 1px solid var(--ink-faint); border-radius: 6px; font: inherit; }
+.pa-in.pa-sm { width: 46px; }
+.pa-unit { color: var(--ink-muted); margin: 0 6px 0 4px; font-size: 12px; }
+.pa-table select { padding: 5px 6px; border: 1px solid var(--ink-faint); border-radius: 6px; font: inherit; background: var(--paper-bright); }
+.pa-boardto { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; white-space: normal !important; min-width: 280px; }
+.pa-check { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: 12px; cursor: pointer; }
+.pa-mats > td { background: var(--paper-cream); padding: 8px 14px 10px 40px; }
+.pa-mats table { border-collapse: collapse; margin-bottom: 6px; }
+.pa-mats td { padding: 2px 10px 2px 0; border: none; font-size: 12.5px; white-space: normal; }
+.pa-q { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+.pa-link { border: none; background: none; padding: 0; color: var(--cobalt); cursor: pointer; font: inherit; text-decoration: underline; }
+.pa-foot { font-size: 12px; margin: 6px 0 0; }

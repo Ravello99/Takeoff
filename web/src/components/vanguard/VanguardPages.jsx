@@ -206,7 +206,7 @@ function TopBar({ user, onSignOut }) {
       <Link to="/" className="vp-brand"><Logo /><strong>Vanguard</strong><em>Takeoff</em></Link>
       <nav className="vp-nav">
         <Link to="/">Projects</Link>
-        <Link to="/assemblies">Assemblies</Link>
+        <Link to="/assemblies">Pre-Made Assemblies</Link>
         <Link to="/materials">Materials</Link>
         {user.role === "admin" && <Link to="/team">Team</Link>}
       </nav>

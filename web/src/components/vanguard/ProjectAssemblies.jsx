@@ -1,0 +1,192 @@
+// Project Assemblies — this project's own assemblies, and the inputs that drive
+// their materials, edited in one table: wall height, how high the drywall goes
+// (to deck, ceiling + 1', or a set height — fire-rated walls always to deck),
+// sides boarded, layers per side, insulation and its height, waste.
+// Changes apply to this project only; the company's pre-made set is untouched.
+import { useMemo, useState } from "react";
+import { conditionTotals } from "../../lib/totals.js";
+import { wallHeights, sidesBase, INSUL_TYPES, LAYER_OPTIONS, STUD_OC_OPTIONS } from "../../lib/assembly.js";
+import { categoryOf } from "../../lib/categories.js";
+import "../../styles/projectAssemblies.css";
+
+const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString();
+const n0 = (v) => Math.round(v).toLocaleString();
+const ftIn = (ft) => {
+  if (!(ft > 0)) return "—";
+  const tot = Math.round(ft * 12);
+  const f = Math.floor(tot / 12), i = tot % 12;
+  return i ? `${f}'-${i}"` : `${f}'`;
+};
+const numOrNull = (raw) => (raw === "" || raw == null ? null : Math.max(0, parseFloat(raw) || 0));
+// sides boarded: the assembly's own setting, else what its board line was written for
+const sidesOf = (c) => c.board_sides ?? (sidesBase((c.materials || []).find((m) => m.scale === "layers")) || 2);
+const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || "");
+
+export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetWallHeight, onApplyTemplate, onMeasure, onClose }) {
+  const [scope, setScope] = useState("used");          // "used" | "all"
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(() => new Set());   // rows showing their materials
+  const [adding, setAdding] = useState(false);
+  const totals = useMemo(() => new Map(conditionTotals(conditions, shapes).map((t) => [t.id, t])), [conditions, shapes]);
+  const usedCount = conditions.filter((c) => usedCondIds.has(c.id)).length;
+  const q = query.trim().toLowerCase();
+  const list = conditions.filter((c) => (scope === "all" || usedCondIds.has(c.id)) && (!q || `${c.finish_tag} ${c.spec?.description || ""}`.toLowerCase().includes(q)));
+  const walls = list.filter(isWall);
+  const others = list.filter((c) => !isWall(c));
+  const byCat = new Map();
+  for (const c of others) { const k = categoryOf(c); if (!byCat.has(k)) byCat.set(k, []); byCat.get(k).push(c); }
+
+  // each run's drywall and insulation SF at their own heights (what the materials use)
+  const faces = (c) => {
+    let board = 0, insul = 0;
+    for (const s of shapes) {
+      if (s.condition_id !== c.id || s.measure_role !== "surface_area") continue;
+      const lf = s.computed?.perimeter_lf || 0, h = wallHeights(c, s.height_ft);
+      board += lf * h.board; insul += lf * h.insul;
+    }
+    const m = c.multiplier || 1;
+    return { board: board * m, insul: insul * m };
+  };
+  const toggle = (id) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  const head = (c, t) => (
+    <td className="pa-name">
+      <button className="pa-expand" onClick={() => toggle(c.id)} aria-expanded={open.has(c.id)} title="Show the materials this orders">{open.has(c.id) ? "▾" : "▸"}</button>
+      <span className="pa-swatch" style={{ background: c.color || "#888" }} />
+      <span className="pa-tag">
+        <b>{c.finish_tag}</b>
+        <small title={c.spec?.description || ""}>{c.spec?.description || (t?.shape_count ? "" : "not taken off yet")}</small>
+      </span>
+    </td>
+  );
+  const materialsRow = (c, t, span) => open.has(c.id) && (
+    <tr className="pa-mats" key={c.id + "-m"}><td colSpan={span}>
+      {!t?.materials?.length ? <span className="pa-muted">No materials on this assembly — add them in the Takeoffs panel (Materials).</span> : (
+        <table><tbody>
+          {t.materials.filter((m) => m.kind !== "labor").map((m, k) => (
+            <tr key={k}><td className="pa-q">{m.qty.toLocaleString()}</td><td>{m.unit}</td><td>{m.name}</td><td className="pa-muted">{m.note}</td></tr>
+          ))}
+        </tbody></table>
+      )}
+      {onMeasure && <button className="pa-link" onClick={() => onMeasure(c.id)}>Measure with {c.finish_tag} →</button>}
+    </td></tr>
+  );
+
+  return (
+    <div className="pa-root" role="dialog" aria-label="Project assemblies">
+      <header className="pa-head">
+        <div>
+          <h2>Assemblies <span className="pa-muted">· this project</span></h2>
+          <p className="pa-muted">Set how each assembly is built here — the materials follow. Pre-made assemblies on the main page aren't changed.</p>
+        </div>
+        <button className="pa-close" onClick={onClose} aria-label="Close assemblies">×</button>
+      </header>
+      <div className="pa-bar">
+        <div className="pa-seg" role="tablist">
+          <button role="tab" aria-selected={scope === "used"} className={scope === "used" ? "is-on" : ""} onClick={() => setScope("used")}>On this takeoff <span>{usedCount}</span></button>
+          <button role="tab" aria-selected={scope === "all"} className={scope === "all" ? "is-on" : ""} onClick={() => setScope("all")}>All in project <span>{conditions.length}</span></button>
+        </div>
+        <input className="pa-search" placeholder="Find an assembly…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="pa-add">
+          <button className="pa-btn" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>+ Add from pre-made</button>
+          {adding && (
+            <div className="pa-add-menu">
+              {templates.length === 0 && <p className="pa-muted">No pre-made assemblies yet.</p>}
+              {templates.map((t, i) => (
+                <button key={i} onClick={() => { onApplyTemplate(t); setAdding(false); setScope("all"); }}>
+                  <span className="pa-swatch" style={{ background: t.color || "#888" }} /><b>{t.finish_tag}</b><small>{t.spec?.description || ""}</small>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="pa-body">
+        {!list.length && (
+          <p className="pa-empty">{scope === "used" ? "Nothing taken off yet — switch to “All in project” to set up assemblies before you measure." : "No assemblies match."}</p>
+        )}
+
+        {walls.length > 0 && (
+          <section>
+            <h3>Walls</h3>
+            <div className="pa-scroll">
+              <table className="pa-table">
+                <thead><tr>
+                  <th>Assembly</th><th className="pa-r">Measured</th><th>Wall height</th><th>Drywall goes to</th><th>Sides</th><th>Layers / side</th><th>Stud O.C.</th><th>Insulation</th><th>Insul. height</th><th className="pa-r">Drywall SF</th><th>Waste</th>
+                </tr></thead>
+                <tbody>
+                  {walls.map((c) => {
+                    const t = totals.get(c.id);
+                    const f = faces(c);
+                    const hh = wallHeights(c, c.height_ft);
+                    const to = c.fire_rated ? "deck" : (c.board_to || "deck");
+                    return [
+                      <tr key={c.id}>
+                        {head(c, t)}
+                        <td className="pa-r pa-num">{t?.lf ? `${n1(t.lf)} LF` : "—"}<small>{t?.wall_sf ? `${n0(t.wall_sf)} SF` : ""}</small></td>
+                        <td><input className="pa-in" type="number" min="0" step="0.5" value={c.height_ft ?? ""} onChange={(e) => onSetWallHeight(c.id, numOrNull(e.target.value))} title="Framing height, floor to deck — every wall on this assembly changes" /><span className="pa-unit">ft</span></td>
+                        <td className="pa-boardto">
+                          <select value={to} disabled={!!c.fire_rated} onChange={(e) => onUpdate(c.id, { board_to: e.target.value, ...(e.target.value === "ceiling" && c.board_above_ceiling_ft == null ? { board_above_ceiling_ft: 1 } : {}) })}>
+                            <option value="deck">Deck (full height)</option>
+                            <option value="ceiling">Ceiling +</option>
+                            <option value="custom">Set height</option>
+                          </select>
+                          {to === "ceiling" && <>
+                            <input className="pa-in pa-sm" type="number" min="0" step="0.5" value={c.board_above_ceiling_ft ?? 1} onChange={(e) => onUpdate(c.id, { board_above_ceiling_ft: numOrNull(e.target.value) ?? 0 })} title="How far above the ceiling the drywall goes" /><span className="pa-unit">ft above a</span>
+                            <input className="pa-in pa-sm" type="number" min="0" step="0.5" value={c.ceiling_height_ft ?? ""} placeholder="?" onChange={(e) => onUpdate(c.id, { ceiling_height_ft: numOrNull(e.target.value) })} title="Ceiling height" /><span className="pa-unit">ft ceiling</span>
+                          </>}
+                          {to === "custom" && <><input className="pa-in pa-sm" type="number" min="0" step="0.5" value={c.board_height_ft ?? ""} onChange={(e) => onUpdate(c.id, { board_height_ft: numOrNull(e.target.value) })} /><span className="pa-unit">ft</span></>}
+                          <label className="pa-check" title="Fire-rated walls get drywall full height, to the deck"><input type="checkbox" checked={!!c.fire_rated} onChange={(e) => onUpdate(c.id, { fire_rated: e.target.checked })} />Fire rated</label>
+                          {to !== "deck" && hh.framing > 0 && <small className="pa-muted">= {ftIn(hh.board)} of {ftIn(hh.framing)}</small>}
+                        </td>
+                        <td><select value={sidesOf(c)} onChange={(e) => onUpdate(c.id, { board_sides: Number(e.target.value) })}><option value={2}>Both</option><option value={1}>One</option></select></td>
+                        <td><select value={c.board_layers ?? 1} onChange={(e) => onUpdate(c.id, { board_layers: Number(e.target.value) })}>{LAYER_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}</select></td>
+                        <td><select value={c.stud_oc_in ?? 16} onChange={(e) => onUpdate(c.id, { stud_oc_in: Number(e.target.value) })}>{STUD_OC_OPTIONS.map((n) => <option key={n} value={n}>{n}"</option>)}</select></td>
+                        <td><select value={c.insul_type || ""} onChange={(e) => onUpdate(c.id, { insul_type: e.target.value })}>{INSUL_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></td>
+                        <td>{c.insul_type ? <><input className="pa-in" type="number" min="0" step="0.5" value={c.insul_height_ft ?? ""} placeholder={String(hh.board || "")} onChange={(e) => onUpdate(c.id, { insul_height_ft: numOrNull(e.target.value) })} title="Blank = the drywall height" /><span className="pa-unit">ft</span></> : <span className="pa-muted">—</span>}</td>
+                        <td className="pa-r pa-num">{f.board ? n0(f.board * sidesOf(c) * (c.board_layers || 1)) : "—"}<small>{f.insul ? `insul. ${n0(f.insul)} SF` : ""}</small></td>
+                        <td><input className="pa-in pa-sm" type="number" min="0" step="1" value={c.waste_pct ?? 0} onChange={(e) => onUpdate(c.id, { waste_pct: numOrNull(e.target.value) ?? 0 })} /><span className="pa-unit">%</span></td>
+                      </tr>,
+                      materialsRow(c, t, 11),
+                    ];
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="pa-foot pa-muted">Drywall SF counts every face: length × drywall height × sides × layers. Changing a wall height changes every wall already taken off on that assembly.</p>
+          </section>
+        )}
+
+        {[...byCat.entries()].map(([cat, items]) => (
+          <section key={cat}>
+            <h3>{cat}</h3>
+            <div className="pa-scroll">
+              <table className="pa-table">
+                <thead><tr><th>Assembly</th><th className="pa-r">Measured</th><th>Height / drop</th><th>Layers</th><th>Waste</th></tr></thead>
+                <tbody>
+                  {items.map((c) => {
+                    const t = totals.get(c.id);
+                    const qty = t ? (t.total_sf ? `${n0(t.total_sf)} SF` : t.lf ? `${n1(t.lf)} LF` : t.ea ? `${t.ea} EA` : "—") : "—";
+                    return [
+                      <tr key={c.id}>
+                        {head(c, t)}
+                        <td className="pa-r pa-num">{qty}{t?.lf && t?.total_sf ? <small>{n1(t.lf)} LF</small> : null}</td>
+                        <td>{c.measure === "area" || c.measure === "line"
+                          ? <><input className="pa-in" type="number" min="0" step="0.5" value={c.height_ft ?? ""} placeholder="—" onChange={(e) => onUpdate(c.id, { height_ft: numOrNull(e.target.value) })} title={c.measure === "line" ? "Bulkhead / drop height" : "Ceiling height"} /><span className="pa-unit">ft</span></>
+                          : <span className="pa-muted">—</span>}</td>
+                        <td>{c.materials?.some((m) => m.scale === "layers") ? <select value={c.board_layers ?? 1} onChange={(e) => onUpdate(c.id, { board_layers: Number(e.target.value) })}>{LAYER_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}</select> : <span className="pa-muted">—</span>}</td>
+                        <td><input className="pa-in pa-sm" type="number" min="0" step="1" value={c.waste_pct ?? 0} onChange={(e) => onUpdate(c.id, { waste_pct: numOrNull(e.target.value) ?? 0 })} /><span className="pa-unit">%</span></td>
+                      </tr>,
+                      materialsRow(c, t, 5),
+                    ];
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

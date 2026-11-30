@@ -56,7 +56,7 @@ export function laborFor(m, ctx) {
   if (!unit) return null;
   let qty = 0;
   if (unit === "LF") qty = m.basis === "perimeter" ? ctx.perim : ctx.lf;
-  else if (unit === "SF") qty = ctx.sf * (num(m.labor_sides) || 1) * (m.scale === "layers" ? (num(ctx.layers) || num(m.layers_base) || 1) : 1);
+  else if (unit === "SF") qty = ctx.sf * (num(m.labor_sides) ? (num(ctx.sides) || num(m.labor_sides)) : 1) * (m.scale === "layers" ? (num(ctx.layers) || num(m.layers_base) || 1) : 1);
   else if (unit === "EA") qty = ctx.ea;
   else if (unit === "unit") qty = ctx.qty;
   qty = r2(qty);

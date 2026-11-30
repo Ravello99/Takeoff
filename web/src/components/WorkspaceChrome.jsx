@@ -7,7 +7,7 @@ import "./workspaceChrome.css";
 // this component owns only navigation, search and disclosure state.
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
   onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onFocus, onClassic,
-  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null }) {
+  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false }) {
   // One calm header in every mode: where you are, the three places you go
   // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
   // files, review, markups, layout, help — lives in More, so the row never
@@ -28,7 +28,8 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
       <nav className="calm-header-actions vg-nav" aria-label="Project">
         {onProjects && <button type="button" onClick={onProjects} title="Back to all projects (your work is saved)"><Icon name="chevronLeft" size={14} />Projects</button>}
         <button type="button" aria-pressed={navigationOpen} onClick={onNavigate} title="The sheets in this plan set"><Icon name="sheets" size={16} />Sheets</button>
-        <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — assemblies, quantities and materials"><Icon name="product" size={16} />Takeoffs</button>
+        <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — quantities on the plan"><Icon name="product" size={16} />Takeoffs</button>
+        {onProjectAssemblies && <button type="button" aria-pressed={projectAssembliesOpen} onClick={onProjectAssemblies} title="This project's assemblies — heights, drywall height, insulation, layers"><Icon name="sliders" size={16} />Assemblies</button>}
       </nav>
       <div className="calm-header-actions">
         <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool, sheet or action"><Icon name="search" size={16} /><span>Search</span><kbd>{keyText("⌘K")}</kbd></button>
@@ -39,7 +40,7 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
           <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} title="Files, review, markups, layout and help">More<span className="vg-more-caret">▾</span>{!simple && (running || pending > 0) ? <span className="calm-badge">{running ? "•" : pending}</span> : null}</button>
           {moreOpen && <div className="vg-more-panel" role="dialog" aria-label="More">
             {moreItems ? <div className="vg-more-list">
-              {onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Company assemblies</button>}
+              {onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Pre-made assemblies</button>}
               {moreItems.map((it, k) => it === "divider" ? <hr key={k} /> : it.section ? <div key={k} className="vg-more-label">{it.section}</div>
                 : <button key={it.id || k} type="button" disabled={it.disabled} title={it.title} onClick={() => { setMoreOpen(false); it.onSelect?.(); }}>{it.icon && <Icon name={it.icon} size={15} />}<span>{it.label}</span>{it.shortcut && <kbd>{keyText(it.shortcut)}</kbd>}</button>)}
             </div> : <div className="vg-more-row">{fileMenu}{onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assemblies</button>}</div>}

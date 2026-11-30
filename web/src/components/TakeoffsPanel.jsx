@@ -28,6 +28,7 @@ import { useSimpleMode } from "../lib/simpleMode.js";
 
 import { LAYER_OPTIONS, STUD_OC_OPTIONS } from "../lib/assembly.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import "../styles/takeoffList.css";
 import { keyText } from "../lib/keys.ts";
 import { Icon } from "../brand/icons.jsx";
 import { attrValue, columnLabel } from "../lib/conditionColumns.js";
@@ -872,6 +873,7 @@ function TakeoffsPanel({
   onAddLabel, onRenameLabel, onRemoveLabel,
   onToggleCollapse, onHoldGesture, onTogglePin,
   hiddenConds = NO_HIDDEN, onToggleHidden,
+  onOpenAssemblies = null,   // opens the project Assemblies page (build settings)
   usedCondIds = null,   // assemblies with takeoffs anywhere in the project — the list shows only these (+ any picked or made this session)
 }) {
   const [panelTab, setPanelTab] = useState("takeoffs");       // "takeoffs" | "library" | "materials" | "columns"
@@ -880,6 +882,7 @@ function TakeoffsPanel({
   // Only the assemblies this takeoff uses are listed. One picked from "Add an
   // assembly", or made new this session, joins the list straight away.
   const [showAllConds, setShowAllConds] = useState(false);
+  const [detailId, setDetailId] = useState(null);           // simple list: the row showing its full editor
   const [pickedConds, setPickedConds] = useState(() => new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [addQuery, setAddQuery] = useState("");
@@ -1044,6 +1047,41 @@ function TakeoffsPanel({
   const fa = (sf) => `${num(areaVal(sf, units))} ${areaUnit(units)}`;
   const fl = (lf) => `${num(lenVal(lf, units))} ${lenUnit(units)}`;
 
+  // Vanguard simple list: one calm row per assembly — colour, tag, the project
+  // quantity that matters for it, what it is. Click = measure with it; the eye
+  // hides it on the plan; ⌖ finds it; "Edit" opens the full editor in place.
+  const renderSimpleRow = (c) => {
+    if (detailId === c.id && c.id === activeCond) return (
+      <div key={c.id}>
+        {renderCondRow(c)}
+        <button onClick={() => setDetailId(null)} style={{ width: "100%", padding: "5px", border: "none", borderTop: "1px solid var(--ink-faint)", background: "var(--paper-cream)", cursor: "pointer", fontSize: 11.5, color: "var(--ink-muted)" }}>Done editing</button>
+      </div>
+    );
+    const pr = projRowById.get(c.id), here = visRowById.get(c.id);
+    const on = c.id === activeCond, hidden = hiddenConds.has(c.id);
+    const P = { sf: (pr?.floor_sf || 0) + (pr?.border_sf || 0), wsf: pr?.wall_sf || 0, lf: pr?.lf || 0, ea: pr?.ea || 0 };
+    const isWallRow = c.measure === "wall" || P.wsf > 0;
+    const main = isWallRow ? (P.lf ? fl(P.lf) : "") : P.sf ? fa(P.sf) : P.lf ? fl(P.lf) : P.ea ? `${num(P.ea, 0)} EA` : "";
+    const second = isWallRow ? (P.wsf ? `${fa(P.wsf)} wall` : "") : P.sf && P.lf ? fl(P.lf) : "";
+    const hereN = here?.shape_count || 0, allN = pr?.shape_count || 0;
+    return (
+      <div key={c.id} data-cond-id={c.id} className={`tk-row${on ? " is-on" : ""}${hidden ? " is-hidden" : ""}`}
+        style={on ? { borderLeftColor: c.color || "var(--cobalt)" } : undefined}
+        onClick={() => onActivate(c.id)} onDoubleClick={() => onLocate(c.id)}
+        title={reassigning ? "Move the selected takeoff to this assembly" : "Click to measure with this assembly · double-click to find it on the plan"}>
+        <span className="tk-dot" style={{ background: c.color || "#888" }} />
+        <div className="tk-main">
+          <div className="tk-line"><b>{c.finish_tag}</b><span className="tk-qty">{main || <span className="tk-none">not measured</span>}</span></div>
+          <div className="tk-sub"><span className="tk-desc">{c.spec?.description || c.category || ""}</span><span>{second}{allN > hereN && hereN > 0 ? ` · ${hereN} here` : ""}</span></div>
+        </div>
+        <span className="tk-actions" onClick={(e) => e.stopPropagation()}>
+          <button onClick={() => onToggleHidden(c.id, false)} title={hidden ? "Show on the plan" : "Hide on the plan"} aria-pressed={hidden}>{hidden ? "◌" : "●"}</button>
+          <button onClick={() => onLocate(c.id)} title="Find on the plan">⌖</button>
+          <button onClick={() => { onActivate(c.id); setDetailId(c.id); }} title="Edit materials, colour and details">Edit</button>
+        </span>
+      </div>
+    );
+  };
   const renderCondRow = (c) => {
     const row = visRowById.get(c.id);
     const mult = c.multiplier || 1;
@@ -1294,18 +1332,19 @@ function TakeoffsPanel({
         </div>
         {panelTab === "takeoffs" && <>
         {/* view controls — search / natural sort / tag-family grouping.
-            All VIEW-ONLY: the array order (hotkeys, payload) never changes. */}
-        <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderBottom: "1px solid var(--ink-faint)", flexShrink: 0 }}>
+            All VIEW-ONLY: the array order (hotkeys, payload) never changes.
+            Simple mode shows the search only once the list is long. */}
+        {(!simple || condView.length > 8 || condQ) && <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "7px 10px", borderBottom: "1px solid var(--ink-faint)", flexShrink: 0 }}>
           <input name="condition-filter" value={condQuery} onChange={(e) => setCondQuery(e.target.value)} placeholder="filter assemblies…"
             style={{ flex: 1, minWidth: 0, padding: "4px 8px", borderRadius: 0, border: "1px solid var(--ink-faint)", fontSize: 12 }} />
           {condQuery && <button onClick={() => setCondQuery("")} title="Clear the filter" style={btnClearX}>×</button>}
-          <button onClick={() => onPanelPrefs((p) => ({ ...p, az: !p.az }))}
+          {!simple && <button onClick={() => onPanelPrefs((p) => ({ ...p, az: !p.az }))}
             title="Natural sort by tag (CT-2 before CT-10) — a view; hotkeys 1–9 keep their original numbering"
-            style={{ padding: "3px 7px", borderRadius: 0, border: `1px solid ${panelPrefs.az ? "var(--cobalt)" : "var(--ink-faint)"}`, background: panelPrefs.az ? "var(--cobalt)" : "transparent", color: panelPrefs.az ? "var(--paper-bright)" : "var(--ink-muted)", cursor: "pointer", fontSize: 10.5, fontFamily: "var(--f-mono)", lineHeight: 1.4 }}>A→Z</button>
+            style={{ padding: "3px 7px", borderRadius: 0, border: `1px solid ${panelPrefs.az ? "var(--cobalt)" : "var(--ink-faint)"}`, background: panelPrefs.az ? "var(--cobalt)" : "transparent", color: panelPrefs.az ? "var(--paper-bright)" : "var(--ink-muted)", cursor: "pointer", fontSize: 10.5, fontFamily: "var(--f-mono)", lineHeight: 1.4 }}>A→Z</button>}
           {!simple && <button onClick={() => onPanelPrefs((p) => ({ ...p, group: !p.group }))}
             title="Group by tag family (the text before the dash: CPT, LVT, CT…)"
             style={{ padding: "3px 7px", borderRadius: 0, border: `1px solid ${panelPrefs.group ? "var(--cobalt)" : "var(--ink-faint)"}`, background: panelPrefs.group ? "var(--cobalt)" : "transparent", color: panelPrefs.group ? "var(--paper-bright)" : "var(--ink-muted)", cursor: "pointer", fontSize: 10.5, fontFamily: "var(--f-mono)", lineHeight: 1.4 }}>≡ grp</button>}
-        </div>
+        </div>}
         {/* bulk actions — appear while a ⌘/⇧ multi-selection is live
             (liveChecked: the count never claims ids the list lost) */}
         {liveChecked.length > 0 && (
@@ -1344,7 +1383,7 @@ function TakeoffsPanel({
               )}
               {/* groupVisibleItems: a collapsed group still renders its
                   ACTIVE row (see the shared rule above visibleCondOrder) */}
-              {groupVisibleItems(g).map(({ c }) => renderCondRow(c))}
+              {groupVisibleItems(g).map(({ c }) => (simple ? renderSimpleRow(c) : renderCondRow(c)))}
             </React.Fragment>
           ))}
           {searchMiss && <div style={{ padding: "12px", color: "var(--ink-muted)" }}>No conditions match “{condQuery}”.</div>}
@@ -1377,6 +1416,7 @@ function TakeoffsPanel({
                     <button onClick={() => { setAddOpen(false); setAddQuery(""); onAddCondition(); }} style={{ width: "100%", padding: "7px 10px", border: "none", background: "var(--paper-cream)", cursor: "pointer", fontSize: 12.5, color: "var(--ink)", fontWeight: 600 }}>+ New assembly</button>
                   </div>
                 )}
+                {onOpenAssemblies && <button onClick={onOpenAssemblies} style={{ marginTop: 6, width: "100%", padding: "6px 10px", borderRadius: 0, border: "1px solid var(--ink-faint)", background: "transparent", cursor: "pointer", fontSize: 12.5, color: "var(--ink)" }}>Heights, drywall &amp; insulation →</button>}
                 {usedCondIds && (unlisted.length > 0 || showAllConds) && (
                   <button onClick={() => setShowAllConds((v) => !v)} style={{ marginTop: 6, width: "100%", padding: "3px 6px", border: "none", background: "transparent", cursor: "pointer", fontSize: 11, color: "var(--ink-muted)", textDecoration: "underline" }}>
                     {showAllConds ? "Show only the assemblies on this takeoff" : `Show all ${conditions.length} project assemblies`}
