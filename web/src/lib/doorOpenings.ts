@@ -5,9 +5,9 @@
 //
 // Pure module: wall runs and tag positions in sheet px.
 export type Pt = [number, number];
-export interface WallRun { id: string; condId: string; a: Pt; b: Pt; heightFt: number }
+export interface WallRun { id: string; condId: string; a: Pt; b: Pt; heightFt: number; thickIn?: number }
 export interface DoorMark { tag: string; x: number; y: number }
-export interface Opening { tag: string; condId: string; a: Pt; b: Pt; widthFt: number; heightFt: number; runs: [string, string]; at: Pt }
+export interface Opening { tag: string; condId: string; a: Pt; b: Pt; widthFt: number; heightFt: number; thickIn?: number; runs: [string, string]; at: Pt }
 
 /** Each door tag → the wall gap it labels (nearest in-line gap 1'-6" to 9' wide, within `reachFt` of the tag). */
 export function findOpenings(marks: DoorMark[], walls: WallRun[], pxPerFt: number, reachFt = 8): Opening[] {
@@ -34,7 +34,7 @@ export function findOpenings(marks: DoorMark[], walls: WallRun[], pxPerFt: numbe
     const wFt = along / pxPerFt;
     if (wFt < 1.5 || wFt > 9) continue;
     seen.add(key);
-    gaps.push({ tag: "", condId: e.w.condId, a: e.p, b: f.p, widthFt: +wFt.toFixed(2), heightFt: Math.max(e.w.heightFt, f.w.heightFt), runs: [e.w.id, f.w.id], at: [(e.p[0] + f.p[0]) / 2, (e.p[1] + f.p[1]) / 2] });
+    gaps.push({ tag: "", condId: e.w.condId, a: e.p, b: f.p, widthFt: +wFt.toFixed(2), heightFt: Math.max(e.w.heightFt, f.w.heightFt), thickIn: Math.max(e.w.thickIn || 0, f.w.thickIn || 0) || undefined, runs: [e.w.id, f.w.id], at: [(e.p[0] + f.p[0]) / 2, (e.p[1] + f.p[1]) / 2] });
   }
   const out: Opening[] = [];
   const used = new Set<number>();

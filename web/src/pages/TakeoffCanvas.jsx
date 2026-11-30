@@ -5189,11 +5189,19 @@ export default function TakeoffCanvas() {
     if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
     setSchedOpen(true);
   }
+  // the next colour nobody in this project wears yet (pre-made bases share theirs)
+  function freshColor(taken) {
+    const COLOR_POOL = [...PALETTE.filter((c) => c !== "#1f2937"), ...WALL_REVIEW_COLORS];
+    const c = COLOR_POOL.find((x) => !taken.has(x.toLowerCase())) || COLOR_POOL[taken.size % COLOR_POOL.length];
+    taken.add(c.toLowerCase());
+    return c;
+  }
   function addScheduleAssemblies(list) {
     const have = new Set(conditions.map((c) => String(c.finish_tag || "").trim().toUpperCase()));
     const kept = list.filter((t) => !have.has(String(t.finish_tag || "").trim().toUpperCase()));
     const skipped = list.length - kept.length;
-    const made = kept.map((t) => instantiateTemplate(t));
+    const taken = new Set(conditions.map((c) => (c.color || "").toLowerCase()));
+    const made = kept.map((t) => { const col = freshColor(taken); return { ...instantiateTemplate(t), color: col, fill: col }; });
     setSchedOpen(false);
     if (!made.length) { setCommitMsg(skipped ? "Those wall types are already in this project — nothing added." : "Nothing to add."); return; }
     setConditions((cs) => [...cs, ...made]);
@@ -5234,6 +5242,28 @@ export default function TakeoffCanvas() {
   // assemblies' own colours, which are often several navies and golds alike).
   // Orange comes last: CAD hatch and the plan's own highlights are often orange.
   const WALL_REVIEW_COLORS = ["#e6194b", "#1f5cff", "#00a651", "#f032e6", "#00b8d9", "#7b2cbf", "#9acd32", "#008080", "#b8002e", "#000080", "#8a8a00", "#8b4513", "#ff69b4", "#f58231"];
+  // Wall-type colours: the Find walls highlight colour and the takeoff colour are
+  // one and the same. A tag already tied to an assembly with its own colour starts
+  // in that colour; when takeoffs are added, an assembly still wearing a shared
+  // colour (e.g. one inherited from its pre-made base) takes the highlight's.
+  const ownColor = (cond) => !!cond?.color && conditions.filter((c) => (c.color || "").toLowerCase() === cond.color.toLowerCase()).length === 1;
+  function seedWallColors(map, colors) {
+    const used = new Set();
+    for (const [k, id] of Object.entries(map)) { const c = condById[id]; if (c && ownColor(c) && !used.has(id)) { colors[k] = c.color; used.add(id); } }
+    return colors;
+  }
+  function adoptWallColors(pairs) {   // [[condId, colour]]
+    const want = new Map();
+    for (const [id, col] of pairs) if (id && col && !want.has(id)) want.set(id, col);
+    if (!want.size) return;
+    setConditions((cs) => cs.map((c) => {
+      const col = want.get(c.id);
+      if (!col || (c.color || "").toLowerCase() === col.toLowerCase()) return c;
+      const shared = cs.some((o) => o.id !== c.id && (o.color || "").toLowerCase() === (c.color || "").toLowerCase());
+      if (!shared && usedCondIds.has(c.id)) return c;   // an assembly the estimator already coloured keeps it
+      return { ...c, color: col, fill: col, updated_at: nowIso() };
+    }));
+  }
   const wfDragRef = useRef(null);   // Find walls review: dragging a run's end {id, end, other, dir}
   const wfCondTag = (id) => String((condById[id] || conditions.find((c) => c.id === id))?.finish_tag || "").trim().toUpperCase();
   const wfConsolidate = (cur) => consolidateWallFind(cur, wfCondTag);
@@ -5281,6 +5311,7 @@ export default function TakeoffCanvas() {
       .forEach((t, i) => { colors[t] = WALL_REVIEW_COLORS[i % WALL_REVIEW_COLORS.length]; });
     // colours the estimator picked before (per tag) win
     try { const saved = JSON.parse(localStorage.getItem("vt_wall_colors") || "{}"); for (const t of Object.keys(colors)) if (saved[t]) colors[t] = saved[t]; } catch { /* none saved */ }
+    seedWallColors(map, colors);
     setWfSel(new Set());
     setWfSaved(null);
     setCeilGrid(null);
@@ -5717,6 +5748,7 @@ export default function TakeoffCanvas() {
     for (const w of walls) { const t = wfKey(w); if (!(t in map)) map[t] = t === "?" || t === "§EX" ? "" : (byTag.get(t) || ""); }
     const colors = {};
     [...new Set(walls.map(wfKey))].forEach((t, i) => { colors[t] = WALL_REVIEW_COLORS[i % WALL_REVIEW_COLORS.length]; });
+    seedWallColors(map, colors);
     if (!skip) saveTeaching(s);
     setWallSetup(null);
     startWallGuide(tp, { ...res, walls }, map, colors, { trained: !!s.wm?.model, n: s.wm?.model?.n || 0, decisions: s.wm?.decisions, offline: !!s.wm?.offline, dropped: 0, doubtful: 0 });
@@ -5824,7 +5856,7 @@ export default function TakeoffCanvas() {
     let ids = [];
     if (made.length) {
       const res = dispatchShape({ type: "add", shapes: made });
-      ids = res.shapes.slice(-made.length).map((s) => s.id);
+      ids = res.shapes.slice(-made.length).map((s) => s.id);  adoptWallColors([[condId, g.colors?.[key]]]);
     }
     for (const s of targets) decided[s] = { condId, shapeIds: ids.filter((_, k) => owner[k] === s) };
     const lf = made.reduce((n, s) => n + s.computed.perimeter_lf, 0);
@@ -5865,7 +5897,7 @@ export default function TakeoffCanvas() {
     for (const sh of shapes) {
       if (sh.sheet_id !== g.key || sh.measure_role !== "surface_area" || sh.opening || !(sh.verts_norm?.length >= 2)) continue;
       const pts = sh.verts_norm.map(([x, y]) => [x * tp.img.w, y * tp.img.h]);
-      for (let k = 0; k + 1 < pts.length; k++) runs.push({ id: `${sh.id}:${k}`, condId: sh.condition_id, a: pts[k], b: pts[k + 1], heightFt: Number(sh.height_ft) || Number(condById[sh.condition_id]?.height_ft) || 0 });
+      for (let k = 0; k + 1 < pts.length; k++) runs.push({ id: `${sh.id}:${k}`, condId: sh.condition_id, thickIn: Number(sh.origin?.thickness_in) || 0, a: pts[k], b: pts[k + 1], heightFt: Number(sh.height_ft) || Number(condById[sh.condition_id]?.height_ft) || 0 });
     }
     const have = shapes.filter((sh) => sh.sheet_id === g.key && sh.opening).map((sh) => sh.opening.tag + "@" + Math.round(sh.verts_norm[0][0] * 200) + "," + Math.round(sh.verts_norm[0][1] * 200));
     const ops = findOpenings(g.doorMarks, runs, 1 / upp).filter((o) => !have.includes(o.tag + "@" + Math.round((o.a[0] / tp.img.w) * 200) + "," + Math.round((o.a[1] / tp.img.h) * 200)));
@@ -5876,7 +5908,7 @@ export default function TakeoffCanvas() {
       verts_norm: [[o.a[0] / tp.img.w, o.a[1] / tp.img.h], [o.b[0] / tp.img.w, o.b[1] / tp.img.h]],
       opening: { kind: "door", tag: o.tag, width_ft: o.widthFt, height_ft: dh },
       computed: { perimeter_lf: o.widthFt, area_sf: +(o.widthFt * Math.max(0, o.heightFt - dh)).toFixed(2) },
-      origin: { method: "door_opening", reviewed: true },
+      origin: { method: "door_opening", reviewed: true, ...(o.thickIn ? { thickness_in: o.thickIn } : {}) },
     }));
     dispatchShape({ type: "add", shapes: made });
     const byType = {};
@@ -6882,6 +6914,7 @@ export default function TakeoffCanvas() {
     }
     if (!made.length) { setCommitMsg(noHeight.size ? `Set a height for ${[...noHeight].join(", ")} first.` : "Nothing to add — map at least one tag to an assembly."); return; }
     dispatchShape({ type: "add", shapes: made });
+    adoptWallColors(wf.walls.filter((w) => !wf.off.has(w.id) && wf.map[wfKey(w)]).map((w) => [wf.map[wfKey(w)], wf.colors?.[wfKey(w)]]));
     // training rows for the wall checker: kept runs that became takeoffs say "wall",
     // runs the estimator dropped say "not a wall". A run only the checker dropped and
     // nobody looked at teaches nothing (it would just echo the model), and a run whose
@@ -9913,6 +9946,23 @@ export default function TakeoffCanvas() {
   const condById = Object.fromEntries(conditions.map((c) => [c.id, c]));
   // the assemblies this takeoff uses (any sheet) — the Takeoffs panel and the Assembly picker lead with these
   const usedCondIds = useMemo(() => new Set(shapes.map((sh) => sh.condition_id)), [shapes]);
+  // once per project: assemblies taken off in the same inherited colour get their own
+  useEffect(() => {
+    const pid = store?.projectId || projectName;
+    if (!pid || !conditions.length || !usedCondIds.size) return;
+    const flag = `vt_recolor_v1:${pid}`;
+    try { if (localStorage.getItem(flag)) return; localStorage.setItem(flag, "1"); } catch { return; }
+    const count = new Map();
+    for (const c of conditions) { const k = (c.color || "").toLowerCase(); count.set(k, (count.get(k) || 0) + 1); }
+    const taken = new Set(count.keys()), seen = new Set(), next = new Map();
+    for (const c of conditions) {
+      const k = (c.color || "").toLowerCase();
+      if (count.get(k) < 2 || !usedCondIds.has(c.id)) continue;
+      if (!seen.has(k)) { seen.add(k); continue; }   // the first keeps it
+      next.set(c.id, freshColor(taken));
+    }
+    if (next.size) setConditions((cs) => cs.map((c) => (next.has(c.id) ? { ...c, color: next.get(c.id), fill: next.get(c.id), updated_at: nowIso() } : c)));
+  }, [store?.projectId, projectName, conditions.length, usedCondIds.size]);   // eslint-disable-line react-hooks/exhaustive-deps
   const aCond = condById[activeCond];
   // resolve pinned ids to live conditions for the top-bar palette (a stale id
   // renders nothing — the persisted list is pruned on save/delete, this is the
@@ -11798,6 +11848,16 @@ export default function TakeoffCanvas() {
                         return <rect key={s.id} x={cx - r} y={cy - r} width={r * 2} height={r * 2} rx={2 / z} fill={col + (pending ? "55" : "cc")} stroke={sel ? DS.selection.color : "#fff"} strokeWidth={(sel ? 3 : 1.5) / z} strokeDasharray={pending ? `${3 / z} ${2.5 / z}` : undefined} />;
                       }
                       if (s.measure_role === "surface_area") {
+                        // a wall from Find walls keeps the band it was highlighted with:
+                        // the wall's own thickness, centred on it, in its type colour
+                        const tIn = Number(s.origin?.thickness_in) || 0, upp = tIn > 0 ? uppFor(p.key) : 0;
+                        if (upp > 0 && pts.length >= 2) {
+                          const bw = Math.max(tIn / 12 / upp, 3 / z), line = pts.map((q) => q.join(",")).join(" ");
+                          return <g key={s.id}>
+                            {sel && <polyline points={line} fill="none" stroke={DS.selection.color} strokeWidth={bw + 4 / z} strokeLinejoin="round" />}
+                            <polyline points={line} fill="none" stroke={col} strokeOpacity={s.opening ? 0.45 : pending ? 0.6 : 0.85} strokeWidth={bw} strokeDasharray={s.opening ? `${4 / z} ${3 / z}` : undefined} strokeLinejoin="round" />
+                          </g>;
+                        }
                         return <polyline key={s.id} points={pts.map((q) => q.join(",")).join(" ")} fill="none" stroke={sel ? DS.selection.color : col} strokeOpacity={pending ? 0.85 : undefined} strokeWidth={(sel ? 4.5 : 3.5) / z} strokeDasharray={pending ? pDash : `${10 / z} ${3 / z} ${2 / z} ${3 / z}`} strokeLinecap="round" strokeLinejoin="round" />;
                       }
                       if (s.measure_role === "linear") {
