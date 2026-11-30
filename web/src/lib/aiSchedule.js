@@ -35,6 +35,9 @@ export function normalizeWall(w) {
     shaft_wall: w?.shaft_wall === true || /shaft/i.test(`${w?.description} ${w?.notes}`),
     furring: w?.furring === true || /furr/i.test(`${w?.description} ${w?.stud_size}`),
     notes: str(w?.notes),
+    variables: Array.isArray(w?.variables) ? w.variables.filter((v) => v && (v.label || v.with)).map((v) => ({
+      label: str(v.label) || str(v.with), where: str(v.where), kind: ["swap", "add", "note"].includes(v.kind) ? v.kind : "note", replaces: str(v.replaces), with: str(v.with),
+    })) : [],
   };
 }
 
@@ -85,6 +88,8 @@ export function wallToAssembly(w) {
   const hasBatt = t.materials.some((m) => /batt|insulation/i.test(m.name));
   if (w.insulation && !hasBatt) t.materials.push({ name: `Acoustic batt insulation ${w.insulation}`, per: 1, basis: "area", unit: "SF", note: "fills one face of wall", labor_unit: "SF", labor_sides: 1 });
   if (!w.insulation && hasBatt) t.materials = t.materials.filter((m) => !/batt|insulation|acoustic sealant/i.test(m.name));
+  // conditional items → variables the estimator sets on the project Assemblies page
+  if (w.variables?.length) t.variables = w.variables.map((v, i) => ({ id: `v${Date.now().toString(36)}${i}`, ...v, share_pct: 0 }));
   return t;
 }
 

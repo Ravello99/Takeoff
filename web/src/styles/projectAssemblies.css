@@ -50,3 +50,11 @@
 .pa-q { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
 .pa-link { border: none; background: none; padding: 0; color: var(--cobalt); cursor: pointer; font: inherit; text-decoration: underline; }
 .pa-foot { font-size: 12px; margin: 6px 0 0; }
+.pa-vars > td { background: #fffbeb; padding: 8px 14px 10px 40px; white-space: normal !important; }
+.pa-vars-head { font-weight: 700; font-size: 12px; margin-bottom: 4px; }
+.pa-var { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.pa-vlabel { width: 150px; }
+.pa-vwhere { width: 160px; }
+.pa-vmat { width: 150px; }
+.pa-warn { color: #b45309; font-size: 12px; }
+.pa-x { border: none; background: none; cursor: pointer; color: var(--ink-muted); font-size: 16px; }

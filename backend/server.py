@@ -62,6 +62,24 @@ List EVERY wall type shown. Return ONLY a JSON array, no prose, no markdown. Eac
  "furring": true or false,
  "notes": "anything else important"}
 Use null or "" when the schedule doesn't say. Do not invent wall types."""
+BUILD_ASSEMBLY_PROMPT = """You are setting up ONE wall assembly for a commercial DRYWALL contractor from a partition (wall type) schedule.
+The estimator boxed one wall type in the schedule (image and its text below) and then highlighted ONLY the items
+that are in the contractor's scope. Build the assembly from the HIGHLIGHTED ITEMS; use the rest of the entry only to
+understand them (e.g. the mark, the height, the rating). Ignore anything not highlighted (it is by others).
+CONDITIONAL items apply only somewhere or sometimes ("moisture resistant board in washrooms", "abuse resistant
+board in corridors", "Type X where rated", "resilient channel at suites", "cement board behind tile") — do NOT build
+them into the base assembly; list each one under "variables".
+Return ONLY one JSON object, no prose:
+{"tag": "the wall type mark exactly as shown",
+ "description": "one line in plain words, e.g. 92mm 25ga studs @ 16\" o.c., 1 layer 5/8\" Type X each side, to deck",
+ "stud_size": "e.g. 3-5/8\" or 92mm, or \"\"", "stud_gauge": "e.g. 25ga or 20ga, or \"\"", "stud_oc": inches (12, 16, 19.2, 24) or null,
+ "board": "base board type, e.g. 5/8\" Type X", "layers_per_side": number or null, "sides": 1 or 2,
+ "height": "to deck" or "above ceiling" or the text shown, "fire_rating": "", "insulation": "e.g. 3\" mineral wool or \"\"",
+ "stc": "", "shaft_wall": false, "furring": false, "notes": "anything important not captured above",
+ "variables": [{"label": "short name, e.g. Washroom board", "where": "where it applies, e.g. in washrooms",
+                "kind": "swap" (a material is replaced there) | "add" (something extra there) | "note",
+                "replaces": "the base material it replaces, e.g. 5/8\" Type X", "with": "what goes there instead / extra, e.g. 5/8\" Type X moisture resistant"}]}
+Use "" or null when not stated. Do not invent items."""
 SCHEDULE_TEXT_NOTE = """
 The schedule below was extracted from the drawing's text layer: the table layout is gone, so each
 wall type usually appears as its title line, its mark on its own line, then its layers as bullet lines.
@@ -932,6 +950,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "models": [m_["id"] for m_ in models]})
         if p == ["ai", "read-schedule"] and m == "POST":
             return self.ai_read_schedule(c, me)
+        if p == ["ai", "build-assembly"] and m == "POST":
+            return self.ai_build_assembly(c, me)
         if p == ["ai", "index-sheets"] and m == "POST":
             return self.ai_index_sheets(c, me)
         if p == ["ai", "review-runs"] and m == "POST":
@@ -1169,6 +1189,66 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"log_id": cur.lastrowid, "model": model, "ms": ms, "walls": [], "raw": text[:2000],
                                         "error": "The AI answered, but not with a list of wall types. Try a tighter crop of just the schedule."})
         return self.send_json(200, {"log_id": cur.lastrowid, "model": model, "ms": ms, "walls": walls})
+
+    def ai_build_assembly(self, c, me):
+        """One schedule entry (picture + its text) and the items the estimator
+        highlighted as in scope → one assembly, with conditional items as variables."""
+        import base64
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "AI isn't connected yet. An admin can add it on the Team page.")
+        body = self.read_json()
+        entry = str(body.get("entry_text") or "").strip()[:4000]
+        items = [x for x in (body.get("items") or []) if isinstance(x, dict) and str(x.get("text") or "").strip()][:40]
+        if not items and not entry:
+            raise ApiError(400, "Highlight the wall type and its items first.")
+        img = str(body.get("image") or "")
+        m_ = re.match(r"^data:(image/(?:png|jpeg|webp));base64,(.+)$", img, re.S) if img else None
+        raw = base64.b64decode(m_.group(2)) if m_ else (entry + json.dumps(items)).encode("utf-8")
+        if len(raw) > 15 * 1024 * 1024:
+            raise ApiError(413, "That image is too large.")
+        digest = hashlib.sha256(raw).hexdigest()
+        if m_:
+            dest = self.app.blob_path(digest)
+            if not dest.exists():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(raw)
+        lines = [BUILD_ASSEMBLY_PROMPT, "", "THE WHOLE ENTRY (text layer):", entry or "(not readable — see the picture)", "", "HIGHLIGHTED ITEMS (in scope):"]
+        for i, it in enumerate(items, 1):
+            lines.append(f"{i}. {str(it['text']).strip()[:400]}" + ("  [the estimator marked this CONDITIONAL]" if it.get("conditional") else ""))
+        hint = str(body.get("hint") or "").strip()[:600]
+        if hint:
+            lines += ["", f"Note from the estimator: {hint}"]
+        text = "\n".join(lines)
+        model = ai_model(cfg)
+        content = [{"type": "image_url", "image_url": {"url": img}}, {"type": "text", "text": text}] if m_ else text
+        t0 = time.time()
+        try:
+            out = ai_request(cfg, "/chat/completions", {"model": model, "temperature": 0, "max_tokens": 1500,
+                                                       "chat_template_kwargs": {"enable_thinking": False},
+                                                       "messages": [{"role": "user", "content": content}]})
+        except ApiError as e:
+            if m_ and re.search(r"text only|multimodal|image", str(e.message if hasattr(e, "message") else e), re.I):
+                out = ai_request(cfg, "/chat/completions", {"model": model, "temperature": 0, "max_tokens": 1500,
+                                                           "chat_template_kwargs": {"enable_thinking": False},
+                                                           "messages": [{"role": "user", "content": text}]})
+            else:
+                raise
+        ms = int((time.time() - t0) * 1000)
+        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
+        wall = extract_json_object(reply)
+        cur = c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                        ("build_assembly", me["id"], digest, model, reply, json.dumps({"input": {"entry": entry, "items": items}, "wall": wall}), ms, time.time()))
+        if not isinstance(wall, dict):
+            return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "wall": None, "error": "The AI didn't answer with an assembly — try highlighting the items again."})
+        vars_ = [v for v in (wall.get("variables") or []) if isinstance(v, dict) and str(v.get("label") or v.get("with") or "").strip()][:12]
+        wall["variables"] = [{"label": str(v.get("label") or v.get("with") or "")[:60], "where": str(v.get("where") or "")[:80],
+                              "kind": str(v.get("kind") or "swap").lower() if str(v.get("kind") or "swap").lower() in ("swap", "add", "note") else "note",
+                              "replaces": str(v.get("replaces") or "")[:80], "with": str(v.get("with") or "")[:120]} for v in vars_]
+        return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "wall": wall})
 
     def ai_index_sheets(self, c, me):
         """A batch of sheets (title-block text) → number, title, kind and whether

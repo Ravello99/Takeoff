@@ -335,6 +335,14 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(sent[0]["image_url"]["url"], img)
             self.assertIn("all walls to deck", sent[1]["text"])
             self.assertTrue(server.Handler.app.blob_path(hashlib.sha256(b"\x89PNG fake image").hexdigest()).exists())
+            # one highlighted schedule entry → one assembly; conditional items become variables
+            seen["reply"] = json.dumps({"tag": "W2", "stud_size": "92mm", "stud_gauge": "25ga", "stud_oc": 16, "board": "5/8\" Type X", "sides": 2,
+                                        "variables": [{"label": "Washroom board", "where": "in washrooms", "kind": "swap", "replaces": "5/8\" Type X", "with": "5/8\" Type X MR"}, {"nothing": 1}]})
+            s, out, _ = admin.req("POST", "/api/ai/build-assembly", {"entry_text": "W2 92mm stud ...", "items": [{"text": "1 layer 5/8 Type X each side"}, {"text": "MR board in washrooms", "conditional": True}]})
+            self.assertEqual((s, out["wall"]["tag"], len(out["wall"]["variables"])), (200, "W2", 1))
+            self.assertIn("[the estimator marked this CONDITIONAL]", seen["body"]["messages"][0]["content"])
+            self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
+            seen.pop("reply")
             # corrections recorded against the result
             self.assertEqual(admin.req("POST", "/api/ai/feedback", {"log_id": out["log_id"], "final": [{"tag": "1A", "stud_gauge": "25ga"}]})[0], 200)
             # a bad answer is reported and still logged
@@ -343,7 +351,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, bad["walls"]), (200, []))
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
-            self.assertEqual((log["total"], log["reviewed"]), (2, 1))  # (before the text read below)
+            self.assertEqual((log["total"], log["reviewed"]), (3, 1))  # (before the text read below; incl. the build-assembly call)
             # the schedule as text (found in the project's drawings): sent as plain text
             seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1\n· 16mm GYPSUM WALL BOARD", "source": "A002 p3"})

@@ -228,6 +228,7 @@ import { planJob, detectGrid, detectGridRaster, roomAngle, tileSizeFromText, bes
 import { findGridRooms } from "../lib/ceilingRooms";
 import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
 import { findOpenings } from "../lib/doorOpenings";
+import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
@@ -3690,6 +3691,7 @@ export default function TakeoffCanvas() {
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
+    if (schedTeach && tool === "select" && schedPointerDown(p, e)) return;
     if (wallSetup && tool === "select" && setupPointerDown(p, e)) return;
     if (wallGuide && tool === "select" && guideHit(p)) return;
     if (wallFind && tool === "select" && wallFindHit(p, e)) return;
@@ -5247,6 +5249,112 @@ export default function TakeoffCanvas() {
     setWallGuide(null);
     openWallSetup(tp, res, wm);
   }
+  // ── Read schedule by highlighting ──────────────────────────────────────────
+  // Box one wall type in the schedule, then box each item in it that's in our
+  // scope. Each wall type goes to the AI on its own — its picture, its text,
+  // and the highlighted items (conditional ones marked) — and comes back as one
+  // assembly; conditional items (MR board in washrooms…) become variables set
+  // on the project Assemblies page. Nothing highlighted = by others.
+  const [schedTeach, setSchedTeach] = useState(null);   // { entries: [{ id, key, rect, text, items: [{ id, rect, text, conditional }] }], active, tool, busy, results, hint }
+  const schedTeachRef = useRef(null);
+  schedTeachRef.current = schedTeach;
+  const CONDITIONAL_RE = /\b(where (noted|shown|indicated|required|rated|scheduled)|as (noted|shown|required)|at (all )?(wet|washroom|toilet|shower|janitor|kitchen|corridor|exterior)|in (all )?(washrooms?|toilets?|showers?|wet areas?|kitchens?|corridors?|janitor|change rooms?|suites?)|if |unless|only at|only in|except|alternate)/i;
+  function startSchedTeach(hint = "") {
+    setSchedOpen(false); setSchedPreset(null);
+    setSchedTeach({ entries: [], active: -1, tool: "entry", busy: "", results: null, hint });
+    setTool("select");
+    setCommitMsg("Read schedule: drag a box around ONE wall type in the schedule (its mark and its layers).");
+  }
+  const schedPatch = (p) => setSchedTeach((s) => (s ? { ...s, ...(typeof p === "function" ? p(s) : p) } : s));
+  function textIn(spans, r) {
+    const inside = spans.filter((t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3] && (t.str || "").trim(); })
+      .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+    const lines = [];
+    for (const t of inside) {
+      const h = Math.max(2, t.y1 - t.y0), L = lines[lines.length - 1];
+      if (L && Math.abs(L.y - (t.y0 + t.y1) / 2) < h * 0.6) { L.parts.push(t); L.y = (L.y + (t.y0 + t.y1) / 2) / 2; }
+      else lines.push({ y: (t.y0 + t.y1) / 2, parts: [t] });
+    }
+    return lines.map((L) => L.parts.sort((a, b) => a.x0 - b.x0).map((t) => t.str.trim()).join(" ")).join("\n").trim();
+  }
+  function schedPointerDown(p, e) {
+    const st = schedTeachRef.current;
+    if (!st?.tool) return false;
+    const tp = panelAt(p[0]);
+    if (!tp || p[0] < tp.xOffset || p[0] > tp.xOffset + tp.img.w) return false;
+    setupBoxRef.current = { key: tp.key, sched: true, x0: p[0] - tp.xOffset, y0: p[1], x1: p[0] - tp.xOffset, y1: p[1] };
+    setSetupBox(setupBoxRef.current);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* fine */ }
+    return true;
+  }
+  async function schedBoxed(key, r) {
+    const st = schedTeachRef.current;
+    if (!st) return;
+    const spans = await ensureTextSpans(key).catch(() => []);
+    const text = textIn(spans, r);
+    if (st.tool === "entry") {
+      const id = `e${Date.now().toString(36)}`;
+      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [] }], active: s.entries.length, tool: "item" });
+      setCommitMsg(`Wall type boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : ""}. Now box each item in it that's in our scope — skip what's by others.`);
+      return;
+    }
+    if (st.tool === "item" && st.active >= 0) {
+      const id = `i${Date.now().toString(36)}`;
+      setSchedTeach((s) => s && { ...s, entries: s.entries.map((en, k) => (k === s.active ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || "") }] } : en)) });
+    }
+  }
+  useEffect(() => {
+    if (!schedTeach) return;
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+      if (e.key !== "Escape") return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (schedTeachRef.current?.tool) schedPatch({ tool: null }); else setSchedTeach(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [!!schedTeach]);
+  async function schedBuild() {
+    const st = schedTeachRef.current;
+    if (!st?.entries.length) return;
+    if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
+    const results = [];
+    for (const [k, en] of st.entries.entries()) {
+      schedPatch({ busy: `Building ${k + 1} of ${st.entries.length}…`, tool: null });
+      let image = null;
+      try { const c = await renderCropCanvas(en.key, en.rect); image = c.cv.toDataURL("image/jpeg", 0.9); c.cv.width = c.cv.height = 0; } catch { image = null; }
+      try {
+        const r = await vanguardApi("POST", "/api/ai/build-assembly", { json: { image, entry_text: en.text, items: en.items.map((i) => ({ text: i.text, conditional: i.conditional })), hint: st.hint } });
+        const w = r.wall ? normalizeWall(r.wall) : null;
+        const exists = w && conditions.find((c) => (c.finish_tag || "").trim().toUpperCase() === w.tag.trim().toUpperCase());
+        results.push({ entryId: en.id, wall: w, error: r.error || "", include: !!w, update: !!exists, logId: r.log_id });
+      } catch (e) { results.push({ entryId: en.id, wall: null, error: String(e?.message || e), include: false }); }
+    }
+    schedPatch({ busy: "", results });
+  }
+  function schedAdd() {
+    const st = schedTeachRef.current;
+    const rows = (st?.results || []).filter((r) => r.include && r.wall);
+    if (!rows.length) return;
+    const fresh = [], updates = [];
+    for (const r of rows) {
+      const tpl = wallToAssembly(r.wall);
+      const ex = conditions.find((c) => (c.finish_tag || "").trim().toUpperCase() === tpl.finish_tag.trim().toUpperCase());
+      if (ex && r.update) updates.push([ex, tpl]); else if (!ex) fresh.push(tpl);
+      vanguardApi("POST", "/api/ai/feedback", { json: { log_id: r.logId, final: [{ ...r.wall, included: true }] } }).catch(() => {});
+    }
+    if (updates.length) setConditions((cs) => cs.map((c) => {
+      const u = updates.find(([ex]) => ex.id === c.id);
+      if (!u) return c;
+      const inst = instantiateTemplate(u[1]);
+      return { ...inst, id: c.id, created_at: c.created_at, color: c.color, fill: c.fill, hatch: c.hatch, updated_at: nowIso() };
+    }));
+    if (fresh.length) addScheduleAssemblies(fresh);
+    setSchedTeach(null);
+    setCommitMsg(`${fresh.length ? `Added ${fresh.length}` : ""}${fresh.length && updates.length ? " and " : ""}${updates.length ? `updated ${updates.length}` : ""} assembl${rows.length === 1 ? "y" : "ies"} from the schedule. Conditional items are under Assemblies → each assembly's Conditions.`);
+  }
+
   // ── Find walls: a minute of setup (lib/wallTeach) ─────────────────────────
   // Before the walk-through the estimator can show the finder what matters on
   // this drawing — all optional, each one a click or a box:
@@ -5366,6 +5474,11 @@ export default function TakeoffCanvas() {
     if (!b) return false;
     setupBoxRef.current = null; setSetupBox(null);
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
+    if (b.sched) {
+      const r = normRect([b.x0, b.y0, b.x1, b.y1]);
+      if (r[2] - r[0] > 4 / tfRef.current.scale && r[3] - r[1] > 4 / tfRef.current.scale) schedBoxed(b.key, r);
+      return true;
+    }
     const s = wallSetupRef.current;
     if (!s) return true;
     const r = normRect([b.x0, b.y0, b.x1, b.y1]);
@@ -12069,6 +12182,18 @@ export default function TakeoffCanvas() {
                         </g>
                       );
                     })()}
+                    {/* Read schedule by highlighting — wall types (blue), in-scope items (green; conditional amber) */}
+                    {schedTeach && (schedTeach.entries.some((en) => en.key === p.key) || (setupBox?.sched && setupBox.key === p.key)) && (() => {
+                      const st = schedTeach, z = tf.scale;
+                      return <g style={{ pointerEvents: "none" }}>
+                        {st.entries.map((en, k) => en.key === p.key && <g key={en.id}>
+                          <rect x={en.rect[0]} y={en.rect[1]} width={en.rect[2] - en.rect[0]} height={en.rect[3] - en.rect[1]} fill="#1f5cff" fillOpacity={k === st.active ? 0.05 : 0.02} stroke="#1f5cff" strokeWidth={(k === st.active ? 2.5 : 1.5) / z} />
+                          <text x={en.rect[0] + 3 / z} y={en.rect[1] - 4 / z} fontSize={12 / z} fontWeight={800} fill="#1f5cff">{`Wall type ${k + 1}`}</text>
+                          {en.items.map((it) => <rect key={it.id} x={it.rect[0]} y={it.rect[1]} width={it.rect[2] - it.rect[0]} height={it.rect[3] - it.rect[1]} fill={it.conditional ? "#f59e0b" : "#10b981"} fillOpacity={0.22} stroke={it.conditional ? "#d97706" : "#059669"} strokeWidth={1.4 / z} />)}
+                        </g>)}
+                        {setupBox?.sched && setupBox.key === p.key && <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="none" stroke={st.tool === "entry" ? "#1f5cff" : "#059669"} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />}
+                      </g>;
+                    })()}
                     {/* Find walls setup — the AI boxes and the box being dragged, on whichever sheet they're on */}
                     {wallSetup && (wallSetup.aiBoxes.some((b) => (b.key || wallSetup.key) === p.key) || setupBox?.key === p.key) && (() => {
                       const s = wallSetup, z = tf.scale;
@@ -12744,9 +12869,71 @@ export default function TakeoffCanvas() {
             </div>
           );
         })()}
-        {schedOpen && <ScheduleReader presetImage={schedPreset?.image} presetHint={schedPreset?.hint} findSchedule={schedPreset ? null : findProjectSchedule} renderSheet={renderSheetImage} visibleArea={visibleSheetArea} currentSheet={currentSheetLabel()} onClose={() => { setSchedOpen(false); setSchedPreset(null); }} onAdd={(list) => { addScheduleAssemblies(list); setSchedPreset(null); }} />}
+        {schedOpen && <ScheduleReader onHighlight={() => startSchedTeach()} presetImage={schedPreset?.image} presetHint={schedPreset?.hint} findSchedule={schedPreset ? null : findProjectSchedule} renderSheet={renderSheetImage} visibleArea={visibleSheetArea} currentSheet={currentSheetLabel()} onClose={() => { setSchedOpen(false); setSchedPreset(null); }} onAdd={(list) => { addScheduleAssemblies(list); setSchedPreset(null); }} />}
+        {/* Read schedule by highlighting — the card */}
+        {schedTeach && (() => {
+          const st = schedTeach;
+          const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 });
+          const en = st.entries[st.active];
+          const card = { position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(780px, calc(100% - 32px))", maxHeight: "62%", overflowY: "auto", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 };
+          const setItem = (ei, ii, patch) => schedPatch((s) => ({ entries: s.entries.map((e, k) => (k === ei ? { ...e, items: e.items.map((it, j) => (j === ii ? { ...it, ...patch } : it)) } : e)) }));
+          return (
+            <div data-sched-teach style={card}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
+                <span><b style={{ fontSize: 15 }}>Read the wall schedule</b> <span style={{ opacity: 0.65 }}>· {st.entries.length} wall type{st.entries.length === 1 ? "" : "s"} highlighted</span></span>
+                <button type="button" onClick={() => setSchedTeach(null)} title="Close" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
+              </div>
+              {st.busy ? <p>✨ {st.busy}</p> : st.results ? (<>
+                <p style={{ margin: "6px 0" }}>Check each one, then add them. Conditional items show as conditions you set on the Assemblies page.</p>
+                {st.results.map((r, k) => (
+                  <div key={k} style={{ padding: "7px 0", borderTop: k ? "1px dashed var(--ink-faint)" : "none" }}>
+                    {r.wall ? (<>
+                      <label style={{ display: "flex", gap: 8, alignItems: "baseline", cursor: "pointer" }}>
+                        <input type="checkbox" checked={r.include} onChange={(e) => schedPatch((s) => ({ results: s.results.map((x, j) => (j === k ? { ...x, include: e.target.checked } : x)) }))} />
+                        <b>{r.wall.tag}</b><span>{[r.wall.stud_size && `${r.wall.stud_size}${r.wall.stud_gauge ? " " + r.wall.stud_gauge : ""} @ ${r.wall.stud_oc}"`, r.wall.board && `${r.wall.layers_per_side || 1}× ${r.wall.board} ${r.wall.sides === 1 ? "one side" : "each side"}`, r.wall.insulation, r.wall.to_deck ? "to deck" : r.wall.height_text, r.wall.fire_rating].filter(Boolean).join(" · ")}</span>
+                      </label>
+                      {r.wall.variables?.length > 0 && <div style={{ marginLeft: 24, marginTop: 3, display: "flex", gap: 6, flexWrap: "wrap" }}>{r.wall.variables.map((v, j) => <span key={j} style={{ padding: "2px 7px", background: "#fffbeb", border: "1px solid #fcd34d", fontSize: 12 }}>◇ {v.label}{v.where ? ` — ${v.where}` : ""}{v.with ? ` (${v.kind === "swap" && v.replaces ? `${v.replaces} → ` : ""}${v.with})` : ""}</span>)}</div>}
+                      {conditions.some((c) => (c.finish_tag || "").trim().toUpperCase() === r.wall.tag.trim().toUpperCase()) && <label style={{ marginLeft: 24, fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={r.update} onChange={(e) => schedPatch((s) => ({ results: s.results.map((x, j) => (j === k ? { ...x, update: e.target.checked } : x)) }))} />{r.wall.tag} is already in this project — replace it with this</label>}
+                    </>) : <span style={{ color: "#b91c1c" }}>Wall type {k + 1}: {r.error || "nothing came back"}</span>}
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
+                  <button type="button" style={{ ...btn(false), fontWeight: 400 }} onClick={() => schedPatch({ results: null, tool: null })}>Back</button>
+                  <button type="button" style={btn(true)} disabled={!st.results.some((r) => r.include && r.wall)} onClick={schedAdd}>Add {st.results.filter((r) => r.include && r.wall).length} to this project</button>
+                </div>
+              </>) : (<>
+                <div style={{ margin: "8px 0", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <button type="button" style={btn(st.tool === "entry")} onClick={() => schedPatch((s) => ({ tool: s.tool === "entry" ? null : "entry" }))}>1 · {st.tool === "entry" ? "Drag around one wall type…" : st.entries.length ? "Next wall type" : "Box a wall type"}</button>
+                  <button type="button" style={btn(st.tool === "item")} disabled={st.active < 0} onClick={() => schedPatch((s) => ({ tool: s.tool === "item" ? null : "item" }))}>2 · {st.tool === "item" ? "Drag around each item in scope…" : "Box items in our scope"}</button>
+                  <span style={{ opacity: 0.65, fontSize: 12 }}>Green = in scope · amber = conditional (only somewhere) · not boxed = by others</span>
+                </div>
+                {st.entries.map((e, ei) => (
+                  <div key={e.id} onClick={() => schedPatch({ active: ei })} style={{ padding: "6px 8px", margin: "4px 0", border: `1px solid ${ei === st.active ? "var(--cobalt)" : "var(--ink-faint)"}`, cursor: "pointer" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                      <b>Wall type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || "(no text — the picture is sent)"}</span></b>
+                      <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.filter((_, k) => k !== ei), active: -1 })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
+                    </div>
+                    {e.items.length === 0 && <div style={{ fontSize: 12, opacity: 0.65 }}>No items boxed yet — box each line that's ours (studs, board, insulation…).</div>}
+                    {e.items.map((it, ii) => (
+                      <div key={it.id} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 3 }}>
+                        <span style={{ width: 8, height: 8, background: it.conditional ? "#f59e0b" : "#10b981", flexShrink: 0 }} />
+                        <input value={it.text} onChange={(ev) => setItem(ei, ii, { text: ev.target.value })} onClick={(ev) => ev.stopPropagation()} placeholder="(no text read — type it)" style={{ flex: 1, minWidth: 0, padding: "3px 6px", fontSize: 12.5 }} />
+                        <label onClick={(ev) => ev.stopPropagation()} style={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 12, whiteSpace: "nowrap", cursor: "pointer" }}><input type="checkbox" checked={it.conditional} onChange={(ev) => setItem(ei, ii, { conditional: ev.target.checked })} />conditional</label>
+                        <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.map((x, k) => (k === ei ? { ...x, items: x.items.filter((_, j) => j !== ii) } : x)) })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end", alignItems: "center" }}>
+                  {en && <span style={{ fontSize: 12, opacity: 0.65, marginRight: "auto" }}>Open the schedule sheet beside the plan (side by side) to box it while you work.</span>}
+                  <button type="button" style={btn(true)} disabled={!st.entries.length} onClick={schedBuild}>✨ Build {st.entries.length || ""} assembl{st.entries.length === 1 ? "y" : "ies"}</button>
+                </div>
+              </>)}
+            </div>
+          );
+        })()}
         {/* Find walls setup — the checklist card */}
-        {wallSetup && (() => {
+        {wallSetup && !schedTeach && (() => {
           const s = wallSetup;
           const card = { position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(780px, calc(100% - 32px))", maxHeight: "60%", overflowY: "auto", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 };
           const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 12.5, fontWeight: 600, lineHeight: 1.1 });
@@ -12801,13 +12988,9 @@ export default function TakeoffCanvas() {
                 <button type="button" style={btn(s.tool === "existing")} onClick={() => arm("existing")}>{s.tool === "existing" ? "Click an existing wall…" : s.existing ? "Pick again" : "Pick one"}</button>
                 {s.existing ? <><span style={{ fontSize: 12 }}>Walls in that pen are left out (grey dashed).</span><button type="button" style={{ ...btn(false), fontWeight: 400 }} onClick={() => setupPatch({ existing: null })}>Clear</button></> : <span style={{ opacity: 0.65, fontSize: 12 }}>Everything drawn in the same pen and shade is skipped.</span>}
               </div>)}
-              {row(5, "Highlight the schedule, hatch legend and notes for the AI", s.aiBoxes.length > 0, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                {[["schedule", "Schedule"], ["legend", "Hatch legend"], ["notes", "Notes"]].map(([k, l]) => (
-                  <button key={k} type="button" style={btn(s.tool === "ai" && s.aiKind === k)} onClick={() => setupPatch((x) => ({ tool: x.tool === "ai" && x.aiKind === k ? null : "ai", aiKind: k, pending: null }))}>Box {l.toLowerCase()}</button>
-                ))}
-                {s.aiBoxes.length > 0 && <span style={{ fontSize: 12 }}>{s.aiBoxes.length} box{s.aiBoxes.length === 1 ? "" : "es"} <button type="button" onClick={() => setupPatch((x) => ({ aiBoxes: x.aiBoxes.slice(0, -1) }))} style={{ border: "none", background: "none", color: "var(--cobalt)", cursor: "pointer", textDecoration: "underline", padding: 0, fontSize: 12 }}>undo last</button></span>}
-                <button type="button" style={btn(false)} disabled={!s.aiBoxes.length && !s.examples.length} onClick={setupReadWithAI} title="Sends the boxed areas and your example walls to the AI to build the assemblies (stud, gauge, board, layers, insulation, rating, height)">✨ Build assemblies from these</button>
-                <span style={{ opacity: 0.65, fontSize: 12 }}>Open the schedule sheet beside this one (side by side) to box it.</span>
+              {row(5, "Read the wall schedule", false, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <button type="button" style={btn(false)} onClick={() => startSchedTeach(s.examples.length ? `Example walls on the plan: ${s.examples.map((e) => `${e.ex.tag} measures ${e.ex.thickIn.toFixed(1)}" thick`).join("; ")}.` : "")}>Highlight wall types in the schedule</button>
+                <span style={{ opacity: 0.65, fontSize: 12 }}>Box a wall type, then the items in it that are ours — the AI builds each assembly from exactly that. Come back here after.</span>
               </div>)}
               {s.layer && row(6, "CAD wall layer", s.layer.use, <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
                 <input type="checkbox" checked={s.layer.use} onChange={(e) => setupPatch((x) => ({ layer: { ...x.layer, use: e.target.checked } }))} />

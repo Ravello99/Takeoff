@@ -59,6 +59,33 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
       </span>
     </td>
   );
+  // conditional items (MR board in washrooms…) — each its own variable: how much of this wall it covers
+  const setVar = (c, i, patch) => onUpdate(c.id, { variables: (c.variables || []).map((v, k) => (k === i ? { ...v, ...patch } : v)) });
+  const addVar = (c) => onUpdate(c.id, { variables: [...(c.variables || []), { id: `v${Date.now().toString(36)}`, label: "", where: "", kind: "swap", replaces: "", with: "", share_pct: 0 }] });
+  const varsRow = (c, span) => ((c.variables || []).length > 0 || open.has(c.id)) && (
+    <tr className="pa-vars" key={c.id + "-v"}><td colSpan={span}>
+      <div className="pa-vars-head">Conditions <span className="pa-muted">— parts of this assembly that apply only somewhere; set how much of it they cover</span></div>
+      {(c.variables || []).map((v, i) => (
+        <div className="pa-var" key={v.id || i}>
+          <input className="pa-in pa-vlabel" value={v.label} placeholder="e.g. Washroom board" onChange={(e) => setVar(c, i, { label: e.target.value })} />
+          <input className="pa-in pa-vwhere" value={v.where} placeholder="where (e.g. in washrooms)" onChange={(e) => setVar(c, i, { where: e.target.value })} />
+          <select value={v.kind || "swap"} onChange={(e) => setVar(c, i, { kind: e.target.value })}>
+            <option value="swap">replaces</option><option value="add">adds</option><option value="note">note only</option>
+          </select>
+          {v.kind !== "note" && <>
+            {v.kind === "swap" && <input className="pa-in pa-vmat" value={v.replaces} placeholder={'5/8" Type X'} onChange={(e) => setVar(c, i, { replaces: e.target.value })} title="The base material it replaces" />}
+            {v.kind === "swap" && <span className="pa-unit">with</span>}
+            <input className="pa-in pa-vmat" value={v.with} placeholder={'5/8" Type X MR'} onChange={(e) => setVar(c, i, { with: e.target.value })} />
+            <input className="pa-in pa-sm" type="number" min="0" max="100" step="5" value={v.share_pct ?? 0} onChange={(e) => setVar(c, i, { share_pct: Math.min(100, Math.max(0, parseFloat(e.target.value) || 0)) })} title="How much of this assembly it covers" /><span className="pa-unit">% of it</span>
+            {v.kind === "swap" && !(Number(v.share_pct) > 0) && <span className="pa-warn">set the % to price it</span>}
+            {v.kind === "add" && <span className="pa-muted">(add the material in the Takeoffs panel)</span>}
+          </>}
+          <button className="pa-x" onClick={() => onUpdate(c.id, { variables: c.variables.filter((_, k) => k !== i) })} aria-label="Remove condition">×</button>
+        </div>
+      ))}
+      <button className="pa-link" onClick={() => addVar(c)}>+ Add a condition</button>
+    </td></tr>
+  );
   const materialsRow = (c, t, span) => open.has(c.id) && (
     <tr className="pa-mats" key={c.id + "-m"}><td colSpan={span}>
       {!t?.materials?.length ? <span className="pa-muted">No materials on this assembly — add them in the Takeoffs panel (Materials).</span> : (
@@ -148,6 +175,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
                         <td className="pa-r pa-num">{f.board ? n0(f.board * sidesOf(c) * (c.board_layers || 1)) : "—"}<small>{f.insul ? `insul. ${n0(f.insul)} SF` : ""}</small></td>
                         <td><input className="pa-in pa-sm" type="number" min="0" step="1" value={c.waste_pct ?? 0} onChange={(e) => onUpdate(c.id, { waste_pct: numOrNull(e.target.value) ?? 0 })} /><span className="pa-unit">%</span></td>
                       </tr>,
+                      varsRow(c, 11),
                       materialsRow(c, t, 11),
                     ];
                   })}
@@ -178,6 +206,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
                         <td>{c.materials?.some((m) => m.scale === "layers") ? <select value={c.board_layers ?? 1} onChange={(e) => onUpdate(c.id, { board_layers: Number(e.target.value) })}>{LAYER_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}</select> : <span className="pa-muted">—</span>}</td>
                         <td><input className="pa-in pa-sm" type="number" min="0" step="1" value={c.waste_pct ?? 0} onChange={(e) => onUpdate(c.id, { waste_pct: numOrNull(e.target.value) ?? 0 })} /><span className="pa-unit">%</span></td>
                       </tr>,
+                      varsRow(c, 5),
                       materialsRow(c, t, 5),
                     ];
                   })}

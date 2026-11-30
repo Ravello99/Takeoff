@@ -27,7 +27,7 @@ async function fileToDataUrl(file) {
 
 const BASE_LABEL = { W1: "Standard", W2: "Acoustic", W3: "To deck", W4: "Acoustic to deck", W5: "2-layer rated", SW1: "Shaft wall", F1: "Furring / 1 side" };
 
-export default function ScheduleReader({ onAdd, onClose, findSchedule, renderSheet, visibleArea, currentSheet, addLabel = "to this project", presetImage = null, presetHint = "" }) {
+export default function ScheduleReader({ onAdd, onClose, findSchedule, renderSheet, visibleArea, currentSheet, addLabel = "to this project", presetImage = null, presetHint = "", onHighlight = null }) {
   // presetImage: what the estimator highlighted (Find walls setup) — read straight away
   const [image, setImage] = useState(presetImage || null);
   // project search: { status: "searching"|"done", progress, candidates: [{ key, label, score, text }], pick }
@@ -116,6 +116,12 @@ export default function ScheduleReader({ onAdd, onClose, findSchedule, renderShe
     <div className="vp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
       <div className="vp-dialog vs-dialog" role="dialog" aria-label="Read a wall schedule with AI">
         <header><h2>Read the wall schedule</h2><button className="vp-x" onClick={onClose} disabled={busy} aria-label="Close">×</button></header>
+        {onHighlight && !result && !presetImage && (
+          <div className="va-banner" style={{ margin: "0 0 12px" }}>
+            <div><strong>Most accurate: highlight it on the drawing</strong><p className="vp-muted vp-small">Box each wall type in the schedule, then the items in it that are in our scope. Conditional items (MR board in washrooms…) become settings on the assembly.</p></div>
+            <button className="vp-btn vp-primary" onClick={onHighlight} disabled={busy}>Highlight on the drawing</button>
+          </div>
+        )}
         {!result && search && search.status === "searching" && (
           <p className="vp-small">Looking for the partition schedule in this project's drawings… <span className="vp-muted">{search.progress}</span></p>
         )}

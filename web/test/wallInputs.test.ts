@@ -74,3 +74,15 @@ test("door openings: wall carries over (header SF, track), studs come out, cripp
   assert.equal(crip.basis_qty, 9);               // 3 per 3' door at 16" o.c.
   assert.equal(crip.qty, 2);                     // five 2' pieces per 10' stud
 });
+
+test("conditional variable: 30% of the board is moisture resistant (washrooms)", () => {
+  const c = W({ variables: [{ id: "v1", label: "Washroom board", where: "in washrooms", kind: "swap", replaces: "5/8\" Type X", with: "5/8\" Type X MR", share_pct: 30 }] });
+  const [t] = conditionTotals([c], [wallShape(100, 10)]);
+  const reg = t.materials.find((m) => m.name === "Gypsum board 5/8\" Type X, 4×12")!;
+  const mr = t.materials.find((m) => m.name === "Gypsum board 5/8\" Type X MR, 4×12")!;
+  assert.equal(reg.qty, Math.ceil((1000 * 0.7) / 21.82));
+  assert.equal(mr.qty, Math.ceil((1000 * 0.3) / 21.82));
+  assert.match(mr.note, /Washroom board \(in washrooms\) — 30%/);
+  const [none] = conditionTotals([W({ variables: [{ ...c.variables[0], share_pct: 0 }] })], [wallShape(100, 10)]);
+  assert.equal(none.materials.filter((m) => /Gypsum/.test(m.name)).length, 1);
+});

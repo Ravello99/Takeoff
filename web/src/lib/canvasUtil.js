@@ -71,6 +71,9 @@ export const instantiateTemplate = (t) => ({
   ...(t.laborType != null ? { laborType: t.laborType } : {}),
   ...(t.subfloorType != null ? { subfloorType: t.subfloorType } : {}),
   ...(t.roll_setup ? { roll_setup: { ...t.roll_setup } } : {}),
+  // Vanguard wall build inputs and conditional variables (lib/assembly.js) travel with the template
+  ...Object.fromEntries(["board_to", "ceiling_height_ft", "board_above_ceiling_ft", "board_height_ft", "fire_rated", "board_sides", "insul_type", "insul_height_ft", "insul_sf_per_bag"].filter((k) => t[k] != null).map((k) => [k, t[k]])),
+  ...(Array.isArray(t.variables) && t.variables.length ? { variables: t.variables.map((v) => ({ ...v })) } : {}),
   ...(t.spec && typeof t.spec === "object" ? { spec: { ...t.spec } } : {}),   // Vanguard — assembly description travels with the template   // #136 — deep-copied like grout: a template's roll spec must never be shared by reference
   // instantiateMaterial (lib/materials.js) deep-copies the nested grout
   // geometry — a shallow spread here aliased the CT-1 seed's one grout object

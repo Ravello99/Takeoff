@@ -19,7 +19,7 @@
 // remain stable.
 
 import { round2 } from "./num.js";
-import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS } from "./assembly.js";
+import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS, applyVariables } from "./assembly.js";
 import { crippleOrder } from "./doorOpenings.ts";
 import { laborFor } from "./labor.js";
 import { REPORT_SCHEMA } from "./takeoffConstants.ts";
@@ -117,7 +117,8 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     const total = floor + wall + border;
     const boardTotal = walls ? floor + border + wallBoard : total;
     const insulTotal = walls ? wallInsul : (c.insul_type ? total : 0);
-    const lines = (c.materials || []).filter((m) => m && m.name);
+    // conditional variables (e.g. MR board in washrooms) move their share of a line to the alternate
+    const lines = applyVariables((c.materials || []).filter((m) => m && m.name), c);
     // insulation picked on the assembly but no insulation line in it: add the standard one
     if (c.insul_type && INSUL_PRODUCTS[c.insul_type] && !lines.some((m) => lineHeight(m) === "insulation")) {
       lines.push({ name: INSUL_PRODUCTS[c.insul_type].name, per: Number(c.insul_sf_per_bag) > 0 ? Number(c.insul_sf_per_bag) : INSUL_PRODUCTS[c.insul_type].per, basis: "area", unit: "bag", height: "insulation", note: "from the assembly's insulation setting" });

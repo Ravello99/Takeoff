@@ -122,3 +122,40 @@ export function sidesBase(m) {
   if (/one side|1 side|single side/i.test(n)) return 1;
   return 0;
 }
+
+// ── conditional variables ────────────────────────────────────────────────────
+// A schedule item that applies only somewhere ("moisture resistant board in
+// washrooms", "abuse resistant board in corridors") is a variable on the
+// assembly: { id, label, where, kind: "swap"|"add"|"note", replaces, with,
+// share_pct }. A swap moves share_pct of the matching material lines to the
+// alternate ("5/8" Type X" → "5/8" Type X MR"); add and note change nothing
+// (they are reminders the estimator prices) until a material is attached.
+const normTxt = (t) => String(t || "").toLowerCase().replace(/["”″]/g, '"').replace(/\s+/g, " ").trim();
+function swapTargets(lines, v) {
+  const want = normTxt(v.replaces);
+  let hit = want ? lines.filter((m) => normTxt(m.name).includes(want)) : [];
+  // "replaces" didn't name a line: a board swap goes to the board lines
+  if (!hit.length && /board|gyp|drywall|type x|mr\b|moisture|abuse|impact|cement/i.test(`${v.with} ${v.replaces}`)) hit = lines.filter((m) => m.scale === "layers" || /gypsum|board/i.test(m.name || ""));
+  return hit;
+}
+export function applyVariables(lines, c) {
+  const vars = (c?.variables || []).filter((v) => v && v.kind === "swap" && Number(v.share_pct) > 0 && (v.with || "").trim());
+  if (!vars.length) return lines;
+  let out = lines.slice();
+  for (const v of vars) {
+    const s = Math.min(1, Number(v.share_pct) / 100);
+    const targets = new Set(swapTargets(out, v));
+    if (!targets.size) continue;
+    const next = [];
+    for (const m of out) {
+      if (!targets.has(m)) { next.push(m); continue; }
+      const per = Number(m.per) || 0;
+      const rep = String(v.replaces || "").trim();
+      const altName = rep && m.name.toLowerCase().includes(rep.toLowerCase()) ? m.name.replace(new RegExp(rep.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), v.with.trim()) : `${m.name} — ${v.with.trim()}`;
+      if (s < 1) next.push({ ...m, per: per / (1 - s) });
+      next.push({ ...m, name: altName, per: per / s, lib_id: undefined, unit_cost: undefined, note: `${v.label || "conditional"}${v.where ? ` (${v.where})` : ""} — ${Math.round(s * 100)}%` });
+    }
+    out = next;
+  }
+  return out;
+}
