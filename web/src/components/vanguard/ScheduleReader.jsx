@@ -27,8 +27,9 @@ async function fileToDataUrl(file) {
 
 const BASE_LABEL = { W1: "Standard", W2: "Acoustic", W3: "To deck", W4: "Acoustic to deck", W5: "2-layer rated", SW1: "Shaft wall", F1: "Furring / 1 side" };
 
-export default function ScheduleReader({ onAdd, onClose, findSchedule, renderSheet, visibleArea, currentSheet, addLabel = "to this project" }) {
-  const [image, setImage] = useState(null);
+export default function ScheduleReader({ onAdd, onClose, findSchedule, renderSheet, visibleArea, currentSheet, addLabel = "to this project", presetImage = null, presetHint = "" }) {
+  // presetImage: what the estimator highlighted (Find walls setup) — read straight away
+  const [image, setImage] = useState(presetImage || null);
   // project search: { status: "searching"|"done", progress, candidates: [{ key, label, score, text }], pick }
   const [search, setSearch] = useState(findSchedule ? { status: "searching", progress: "", candidates: [], pick: 0 } : null);
   const [showText, setShowText] = useState(false);
@@ -43,7 +44,7 @@ export default function ScheduleReader({ onAdd, onClose, findSchedule, renderShe
   };
   const useImage = !search || search.status === "image";
   const found = search && search.status === "done" ? search.candidates[search.pick] : null;
-  const [hint, setHint] = useState("");
+  const [hint, setHint] = useState(presetHint || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState(null);   // { log_id, model, ms, rows: [{...normalized, include}] }
@@ -99,6 +100,9 @@ export default function ScheduleReader({ onAdd, onClose, findSchedule, renderShe
       setResult({ ...r, rows: r.walls.map((w) => ({ ...normalizeWall(w), include: true })) });
     } catch (e) { setError(e.message); } finally { clearInterval(timer.current); setBusy(false); }
   };
+
+  const autoRead = useRef(!!presetImage);
+  useEffect(() => { if (autoRead.current) { autoRead.current = false; read(); } });   // eslint-disable-line react-hooks/exhaustive-deps
 
   const patch = (i, p) => setResult({ ...result, rows: result.rows.map((r, j) => (j === i ? { ...r, ...p } : r)) });
   const chosen = result?.rows.filter((r) => r.include) || [];

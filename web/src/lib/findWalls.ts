@@ -35,6 +35,7 @@ export interface FindWallsInput {
   texts?: TextSpan[] | null;
   pxPerFt: number;                  // sheet px per real foot (from the page scale)
   tags?: string[] | null;           // the project's own tags, read even when they are not tag-shaped (any tag-shaped text is read too)
+  tagMarks?: { tag: string; x: number; y: number; h: number }[] | null;   // wall tags the estimator taught (copies of the tag symbol) — used instead of reading tags from text
 }
 
 export type TagSource = "leader" | "near" | "run" | "thickness";
@@ -526,7 +527,9 @@ export function findWalls(inp: FindWallsInput): FindWallsResult {
   // ── 5. tags ──
   const tagSet = inp.tags && inp.tags.length ? new Set(inp.tags.map((t) => t.trim().toUpperCase())) : null;
   const marks: { known: boolean; tag: string; x: number; y: number; h: number }[] = [];
-  for (const sp of inp.texts || []) {
+  const taught = inp.tagMarks && inp.tagMarks.length ? inp.tagMarks : null;
+  if (taught) for (const m of taught) marks.push({ known: true, tag: m.tag.trim().toUpperCase(), x: m.x, y: m.y, h: m.h });
+  for (const sp of taught ? [] : inp.texts || []) {
     const s = (sp.str || "").trim().toUpperCase();
     if (!s || columnSet.has(sp)) continue;     // a tag printed in a legend or schedule tags nothing
     const known = !!tagSet && tagSet.has(s);
