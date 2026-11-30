@@ -845,8 +845,12 @@ export default function TakeoffCanvas() {
   }
   // selecting a shape clears any markup selection and vice-versa — one live
   // selection at a time (bidirectional mutual exclusivity). Passing null clears both.
-  const selectShape = (id) => { setSelectedId(id); setSelectedMarkupId(null); };
-  const selectMarkup = (id) => { setSelectedMarkupId(id); setSelectedId(null); };
+  // box / ⇧-click selection of several things at once: { shapes: [ids], markups: [ids] }
+  const [multi, setMulti] = useState(null);
+  const boxSelRef = useRef(null);                 // drag in progress {x0, y0, x1, y1, add} (stage px)
+  const [boxSel, setBoxSel] = useState(null);
+  const selectShape = (id) => { setSelectedId(id); setSelectedMarkupId(null); setMulti(null); };
+  const selectMarkup = (id) => { setSelectedMarkupId(id); setSelectedId(null); setMulti(null); };
   const pendingFlyRef = useRef(null);   // fly-to target whose sheet is opening this tick (two-phase center once its bitmap loads)
   // Source-trace (◎) equivalent of pendingFlyRef: { sheet_id, rect, token, attempts }
   // for a trace whose SOURCE sheet is opening this tick. Unlike pendingFlyRef it
@@ -1447,6 +1451,24 @@ export default function TakeoffCanvas() {
   // all the original single-sheet math is unchanged.
   const groupKeys = sheetGroup.length ? sheetGroup : [sheetKey];
   const stitchById = useMemo(() => Object.fromEntries(stitches.map((s) => [s.id, s])), [stitches]);
+  const inkedKeys = useMemo(() => {
+    const names = new Set(sheets.map((x) => x.name));
+    const live = (k) => (isStitchKey(k) ? !!stitchById[k] : names.has(parseSheetKey(k).file));
+    return new Set([...shapes.map((x) => x.sheet_id), ...markups.map((m) => m.sheet_id)].filter((k) => k && live(k)));
+  }, [shapes, markups, sheets, stitchById]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const stripTabs = useMemo(() => {
+    const fileIdx = new Map(sheets.map((x, i) => [x.name, i]));
+    const ord = (k) => { if (isStitchKey(k)) return 1e12; const { file, page } = parseSheetKey(k); return (fileIdx.get(file) ?? 1e6) * 1e5 + (Number(page) || 1); };
+    const here = (sheetGroup.length ? sheetGroup : [sheetKey]).filter(Boolean);
+    return [...new Set([...inkedKeys, ...here])].sort((a, b) => ord(a) - ord(b));
+  }, [inkedKeys, sheetGroup, sheetKey, sheets]);   // eslint-disable-line react-hooks/exhaustive-deps
+  function closeStripTab(key) {
+    setOpenTabs((t) => t.filter((k) => k !== key));
+    const rest = stripTabs.filter((k) => k !== key);
+    if (sheetGroup.includes(key)) { const f = sheetGroup.filter((k) => k !== key); setSheetGroup(f.length >= 2 || (f.length === 1 && isStitchKey(f[0])) ? f : []); return; }
+    if (!rest.length) { setView("gallery"); return; }
+    if (key === sheetKey) goToSheet(rest[0]);
+  }
   // the files on screen or a tab away stay loaded (docCache's pins); one that
   // just left becomes the most recent idle one, so a tab just closed reopens
   // without a reload unless enough other files are used meanwhile. Pins are
@@ -2238,7 +2260,20 @@ export default function TakeoffCanvas() {
   // measure/select tool must never drop a stamp
   useEffect(() => { if (tool !== "stamp") setArmedStamp(null); }, [tool]);
   useEffect(() => { if (tool !== "image" && tool !== "pin") setImageAnchor(null); }, [tool]);   // leaving the image marquee drops a half-set anchor (mirrors scheduleAnchor/symbolAnchor reset)
-  useEffect(() => { if (tool !== "textcopy") setTextAnchor(null); }, [tool]);   // same for the Copy text marquee; the receipt outlives the tool (the second click returns to Select)
+  useEffect(() => { if (tool !== "textcopy") setTextAnchor(null); }, [tool]);
+  useEffect(() => { if (tool !== "select") { setMulti(null); boxSelRef.current = null; setBoxSel(null); } }, [tool]);
+  // Esc twice quickly → back to Select from any tool (each Esc still does its own job)
+  useEffect(() => {
+    let last = 0;
+    const onKey = (e) => {
+      if (e.key !== "Escape" || e.repeat) return;
+      const now = Date.now();
+      if (now - last < 450) { last = 0; if (toolRef.current !== "select") { setTool("select"); setCommitMsg("Select"); } }
+      else last = now;
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps   // same for the Copy text marquee; the receipt outlives the tool (the second click returns to Select)
   // Copy text armed: read the visible pages' text ahead, on arming and on every
   // sheet switch while armed, so a box or Copy page text copies inside its click
   useEffect(() => {
@@ -3548,6 +3583,7 @@ export default function TakeoffCanvas() {
       if (e.key === "Backspace" || e.key === "Delete") {
         e.preventDefault();
         if (poly.length) { dropLastPoint(); }
+        else if (multi) { deleteMulti(); }
         else if (ocSel && proposal) { deleteSelectedOcVertex(); }
         else if (proposal?.regions.length) { setProposal((pr) => { const rg = pr.regions.slice(0, -1); return rg.length ? { ...pr, regions: rg } : null; }); }
         else if (selVert != null && selectedId) { deleteSelectedShapeVertex(); }
@@ -3561,7 +3597,7 @@ export default function TakeoffCanvas() {
         // tool's points, on-screen or hidden
         else if (tool === "calibrate") { setCalib((c) => c.slice(0, -1)); }
         else if (tool === "check") { setCheck((c) => c.slice(0, -1)); }
-      } else if (e.key === "Escape") { if (agentOfferFnsRef.current?.pending()) { agentOfferFnsRef.current.dismiss(); } else if (ocSel) { setOcSel(null); } else if (selVert != null) { setSelVert(null); } else if (wfMenu) { setWfMenu(null); } else if (wfSel.size) { setWfSel(new Set()); } else { setWallFind(null); clearPoly(); setCalib([]); setCheck([]); setCheckStated(""); setScaleGuide(null); selectShape(null); setMarkupDraft(null); setProposal(null); setArmedStamp(null); setScheduleAnchor(null); setSymbolAnchor(null); setImageAnchor(null); setTextAnchor(null); setCopyReceipt(receiptAfterEsc); copyGateRef.current.begin(); setPlacingImageId(null); placeGrabRef.current = null; placeCrossSheetRef.current = null; setAlignPt(null); resetZone(); hlRef.current = null; if (hlPathRef.current) hlPathRef.current.style.display = "none"; } }
+      } else if (e.key === "Escape") { if (multi) { setMulti(null); } else if (agentOfferFnsRef.current?.pending()) { agentOfferFnsRef.current.dismiss(); } else if (ocSel) { setOcSel(null); } else if (selVert != null) { setSelVert(null); } else if (wfMenu) { setWfMenu(null); } else if (wfSel.size) { setWfSel(new Set()); } else { setWallFind(null); clearPoly(); setCalib([]); setCheck([]); setCheckStated(""); setScaleGuide(null); selectShape(null); setMarkupDraft(null); setProposal(null); setArmedStamp(null); setScheduleAnchor(null); setSymbolAnchor(null); setImageAnchor(null); setTextAnchor(null); setCopyReceipt(receiptAfterEsc); copyGateRef.current.begin(); setPlacingImageId(null); placeGrabRef.current = null; placeCrossSheetRef.current = null; setAlignPt(null); resetZone(); hlRef.current = null; if (hlPathRef.current) hlPathRef.current.style.display = "none"; } }
       // ⌘Z: the drawing context wins — mid-trace it still pops the last placed
       // point (with or without ⇧, matching the old behavior byte-for-byte);
       // only with no trace in progress does the command stack engage
@@ -3580,7 +3616,7 @@ export default function TakeoffCanvas() {
     return () => window.removeEventListener("keydown", onKey);
     // approvals is a real dep: ⌘Z's undoShapeCommand closes over it (the
     // family branch), and a stale capture would undo against a pre-seal array.
-  }, [tool, selectedId, selVert, selectedMarkupId, showMarkups, poly, proposal, ocSel, shapes, approvals, sheetKey, groupSig, scales, focusKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tool, selectedId, selVert, selectedMarkupId, showMarkups, poly, proposal, ocSel, shapes, approvals, sheetKey, groupSig, scales, focusKey, multi]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The typed "drawing says" value belongs to ONE completed two-point check.
   // The moment the measurement is no longer complete — third-click restart,
@@ -4000,16 +4036,76 @@ export default function TakeoffCanvas() {
       const sp = panelByKey(s.sheet_id);
       return hitShapeC(s, p[0] - sp.xOffset, p[1], sp.img.w, sp.img.h, thr);
     });
+    // ⇧-click adds to / takes from the group selection
+    if (hit && e.shiftKey) {
+      const cur = multi || { shapes: selectedId ? [selectedId] : [], markups: selectedMarkupId ? [selectedMarkupId] : [] };
+      const ids = cur.shapes.includes(hit.id) ? cur.shapes.filter((x) => x !== hit.id) : [...cur.shapes, hit.id];
+      setSelectedId(null); setSelectedMarkupId(null);
+      setMulti(ids.length + cur.markups.length ? { shapes: ids, markups: cur.markups } : null);
+      return;
+    }
+    if (!hit && e.shiftKey && multi) { boxSelRef.current = { x0: p[0], y0: p[1], x1: p[0], y1: p[1], sx: e.clientX, sy: e.clientY, add: true }; e.currentTarget.setPointerCapture(e.pointerId); return; }
     selectShape(hit ? hit.id : null);
     if (hit) { dragRef.current = { kind: "move", shapeId: hit.id, start: p, orig: hit.verts_norm, prev: geomSnapshot(hit), shape: hit, gx: e.clientX, gy: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId); return; }
-    // 5. open canvas — drag the paper to PAN (the instinct everyone brings from
-    // desktop takeoff tools; no need to reach for the Pan tool). The plain
-    // click (no drag) already cleared the selection above, so a stationary
-    // press costs nothing.
-    promoteStage();
-    panRef.current = { sx: e.clientX, sy: e.clientY, ox: tfRef.current.x, oy: tfRef.current.y };
+    // 5. open canvas — drag a box to select everything it touches (pan with
+    // Space-drag, right-drag or the middle button). A plain click already
+    // cleared the selection above.
+    boxSelRef.current = { x0: p[0], y0: p[1], x1: p[0], y1: p[1], sx: e.clientX, sy: e.clientY, add: false };
     e.currentTarget.setPointerCapture(e.pointerId);
-    if (containerRef.current) containerRef.current.style.cursor = "grabbing";
+  }
+  // what a selection box touches: a shape with a corner inside or an edge
+  // crossing it (a room the box sits inside is left alone); a markup by its anchors
+  function finishBoxSelect(b) {
+    const x0 = Math.min(b.x0, b.x1), x1 = Math.max(b.x0, b.x1), y0 = Math.min(b.y0, b.y1), y1 = Math.max(b.y0, b.y1);
+    const inside = ([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
+    const segHits = (a, c) => {
+      if (inside(a) || inside(c)) return true;
+      const cross = (p1, p2, p3, p4) => {
+        const d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0]);
+        if (!d) return false;
+        const t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d;
+        const u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d;
+        return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+      };
+      const R = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      return R.some((r, i) => cross(a, c, r, R[(i + 1) % 4]));
+    };
+    const shapeIds = [];
+    for (const sh of stackedShapes) {
+      if (!panelKeySet.has(sh.sheet_id) || !sh.verts_norm?.length) continue;
+      const sp = panelByKey(sh.sheet_id);
+      const pts = sh.verts_norm.map(([nx, ny]) => [nx * sp.img.w + sp.xOffset, ny * sp.img.h]);
+      const closed = sh.measure_role !== "linear" && sh.measure_role !== "surface_area" && sh.measure_role !== "count";
+      let hit = pts.some(inside);
+      for (let i = 0; !hit && i + 1 < pts.length + (closed ? 1 : 0); i++) hit = segHits(pts[i], pts[(i + 1) % pts.length]);
+      if (hit) shapeIds.push(sh.id);
+    }
+    const markupIds = [];
+    if (showMarkups) for (const m of visibleMarkups) {
+      if (m.reference_only || !panelKeySet.has(m.sheet_id)) continue;
+      const sp = panelByKey(m.sheet_id);
+      const anchors = [...(m.rect || []), m.at, m.target, m.from, m.to, ...(Array.isArray(m.pts) ? m.pts : [])].filter((q) => Array.isArray(q));
+      if (anchors.some(([nx, ny]) => inside([nx * sp.img.w + sp.xOffset, ny * sp.img.h]))) markupIds.push(m.id);
+    }
+    const base = b.add && multi ? multi : { shapes: [], markups: [] };
+    const shapesSel = [...new Set([...base.shapes, ...shapeIds])], marksSel = [...new Set([...base.markups, ...markupIds])];
+    if (shapesSel.length + marksSel.length === 0) { setMulti(null); return; }
+    if (shapesSel.length + marksSel.length === 1) { if (shapesSel.length) selectShape(shapesSel[0]); else selectMarkup(marksSel[0]); return; }
+    setSelectedId(null); setSelectedMarkupId(null);
+    setMulti({ shapes: shapesSel, markups: marksSel });
+  }
+  function deleteMulti() {
+    if (!multi) return;
+    const ids = multi.shapes.filter((id) => shapes.some((sh) => sh.id === id));
+    if (ids.length) dispatchShape({ type: "delete", ids });
+    if (multi.markups.length) { const gone = new Set(multi.markups); setMarkups((ms) => ms.filter((m) => !gone.has(m.id))); }
+    setCommitMsg(`Deleted ${ids.length + multi.markups.length} item${ids.length + multi.markups.length === 1 ? "" : "s"} — ⌘Z brings the takeoffs back.`);
+    setMulti(null);
+  }
+  function reassignMulti(condId) {
+    if (!multi?.shapes.length || !condId) return;
+    dispatchShape({ type: "reassign", ids: multi.shapes, condition_id: condId });
+    setCommitMsg(`${multi.shapes.length} takeoff${multi.shapes.length === 1 ? "" : "s"} moved to ${condById[condId]?.finish_tag || "that assembly"}.`);
   }
   // Delete just the selected corner (Delete/⌫), keeping a polygon ≥3 / a run ≥2.
   // At the floor we deselect so the NEXT ⌫ falls through to deleting the whole
@@ -4549,6 +4645,7 @@ export default function TakeoffCanvas() {
     // One-Click proposal editing: dragging a corner/edge grip, else revealing
     // handles on the region under the cursor. Both work in panel-LOCAL px.
     if (setupBoxRef.current) { setupPointerMove(e); return; }
+    if (boxSelRef.current) { const q = toImage(e.clientX, e.clientY); boxSelRef.current = { ...boxSelRef.current, x1: q[0], y1: q[1] }; if (Math.hypot(e.clientX - boxSelRef.current.sx, e.clientY - boxSelRef.current.sy) > 4) setBoxSel(boxSelRef.current); return; }
     if (wfDragRef.current) { wallFindDragMove(e); return; }
     if (wfBoxRef.current) {
       const tp = wallFind && panelByKey(wallFind.key);
@@ -4693,6 +4790,13 @@ export default function TakeoffCanvas() {
       return;
     }
     if (setupBoxRef.current) { setupPointerUp(e); return; }
+    if (boxSelRef.current) {
+      const b = boxSelRef.current; boxSelRef.current = null; setBoxSel(null);
+      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
+      if (Math.hypot(e.clientX - b.sx, e.clientY - b.sy) > 4) finishBoxSelect(b);
+      else if (!b.add) setMulti(null);
+      return;
+    }
     if (wfDragRef.current) { wfDragRef.current = null; try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ } return; }
     if (wfBoxRef.current) {
       const b = wfBoxRef.current; wfBoxRef.current = null; setWfBox(null);
@@ -11192,14 +11296,16 @@ export default function TakeoffCanvas() {
 
       {/* open-sheet tabs — what you opened from the gallery; click to view,
           ⊞ to side-by-side, ✕ to close; the dropdown lists every open sheet */}
-      {!focusMode && openTabs.length > 0 && (
-        <div data-sheet-tabs style={{ display: "flex", gap: 5, alignItems: "center", padding: "5px 14px", flexWrap: openTabs.length > MANY_TABS ? "nowrap" : "wrap", borderBottom: "1px solid var(--ink-faint)", background: "var(--paper-bright)", minWidth: 0 }}>
-          <span style={{ fontFamily: "var(--f-mono)", fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.14em", color: "var(--ink-muted)", flexShrink: 0 }}>Sheets</span>
-          {openTabs.length > MANY_TABS && (
+      {/* the sheet tabs list themselves: every sheet with takeoffs or notes, in plan-set
+          order, plus whatever is open right now (it drops off once you leave it empty) */}
+      {!focusMode && stripTabs.length > 0 && (
+        <div data-sheet-tabs style={{ display: "flex", gap: 5, alignItems: "center", padding: "5px 14px", flexWrap: stripTabs.length > MANY_TABS ? "nowrap" : "wrap", borderBottom: "1px solid var(--ink-faint)", background: "var(--paper-bright)", minWidth: 0 }}>
+          <span title="Sheets with takeoffs or notes, plus the one you're on" style={{ fontFamily: "var(--f-mono)", fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.14em", color: "var(--ink-muted)", flexShrink: 0 }}>Sheets</span>
+          {stripTabs.length > MANY_TABS && (
             <button type="button" onClick={() => scrollTabStrip(-1)} title="Scroll sheets left" aria-label="Scroll sheets left" style={{ flexShrink: 0, padding: "4px 5px", border: "1px solid var(--ink-faint)", background: "transparent", color: "var(--ink)", cursor: "pointer", display: "inline-flex" }}><Icon name="chevronLeft" size={12} /></button>
           )}
-          <div ref={tabStripRef} data-sheet-tab-strip style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: openTabs.length > MANY_TABS ? "nowrap" : "wrap", overflowX: openTabs.length > MANY_TABS ? "auto" : "visible", minWidth: 0, flex: openTabs.length > MANY_TABS ? 1 : "0 1 auto", scrollbarWidth: "none", overscrollBehaviorX: "contain" }}>
-          {openTabs.map((k) => {
+          <div ref={tabStripRef} data-sheet-tab-strip style={{ display: "flex", gap: 5, alignItems: "center", flexWrap: stripTabs.length > MANY_TABS ? "nowrap" : "wrap", overflowX: stripTabs.length > MANY_TABS ? "auto" : "visible", minWidth: 0, flex: stripTabs.length > MANY_TABS ? 1 : "0 1 auto", scrollbarWidth: "none", overscrollBehaviorX: "contain" }}>
+          {stripTabs.map((k) => {
             const inGroup = sheetGroup.includes(k);
             const on = sheetGroup.length ? inGroup : k === sheetKey;
             const lbl = tabLabel(k);
@@ -11208,24 +11314,24 @@ export default function TakeoffCanvas() {
                 draggable={!isStitchKey(k) && sheetHasInk(k)}
                 onMouseEnter={() => armSheetDrag(k)}
                 onDragStart={(e) => onSheetTabDragStart(k, e)}
-                title={!isStitchKey(k) && sheetHasInk(k) ? "Drag this tab out of the app to export the marked sheet" : undefined}
+                title={inkedKeys.has(k) ? "Has takeoffs or notes — shown automatically. Drag the tab out of the app to export the marked sheet." : "No takeoffs or notes yet — this tab goes away when you leave it"}
                 style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0, border: "1px solid var(--ink-faint)", borderBottom: on ? "2px solid var(--cobalt)" : "1px solid var(--ink-faint)", background: on ? "var(--paper-cream)" : "transparent", padding: "3px 6px 2px 9px", maxWidth: 190 }}>
                 <button onClick={() => goToSheet(k)} title={k} style={{ border: "none", background: "none", cursor: "pointer", fontWeight: on ? 700 : 500, fontSize: 11.5, color: "var(--ink)", fontFamily: "var(--f-mono)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 140, padding: 0 }}>{lbl}</button>
                 <button onClick={() => toggleInGroup(k)} title={inGroup ? "Remove from side-by-side" : "Side-by-side with the current sheet"} style={{ border: "none", background: "none", cursor: "pointer", color: inGroup ? "var(--cobalt)" : "var(--ink-faint)", padding: 0, display: "inline-flex" }}><Icon name="sideBySide" size={11} /></button>
-                <button onClick={() => closeTab(k)} title="Close tab" style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)", padding: 0, display: "inline-flex" }}><Icon name="close" size={10} /></button>
+                {!inkedKeys.has(k) && <button onClick={() => closeStripTab(k)} title="Close tab" style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)", padding: 0, display: "inline-flex" }}><Icon name="close" size={10} /></button>}
               </span>
             );
           })}
           </div>
-          {openTabs.length > MANY_TABS && (
+          {stripTabs.length > MANY_TABS && (
             <button type="button" onClick={() => scrollTabStrip(1)} title="Scroll sheets right" aria-label="Scroll sheets right" style={{ flexShrink: 0, padding: "4px 5px", border: "1px solid var(--ink-faint)", background: "transparent", color: "var(--ink)", cursor: "pointer", display: "inline-flex" }}><Icon name="chevronRight" size={12} /></button>
           )}
-          {openTabs.length > 1 && openTabs.length <= MANY_TABS && (
+          {stripTabs.length > 1 && stripTabs.length <= MANY_TABS && (
             <ToolMenu
               title="Jump to an open sheet"
               onOpenChange={onMenuDepth}
-              face={<span style={{ fontFamily: "var(--f-mono)", fontSize: 11 }}>{openTabs.length} open</span>}
-              items={openTabs.map((k) => ({ id: k, icon: "document", label: tabLabel(k), active: sheetGroup.length ? sheetGroup.includes(k) : k === sheetKey, onSelect: () => goToSheet(k) }))}
+              face={<span style={{ fontFamily: "var(--f-mono)", fontSize: 11 }}>{stripTabs.length} open</span>}
+              items={stripTabs.map((k) => ({ id: k, icon: "document", label: tabLabel(k), active: sheetGroup.length ? sheetGroup.includes(k) : k === sheetKey, onSelect: () => goToSheet(k) }))}
             />
           )}
         </div>
@@ -11830,7 +11936,7 @@ export default function TakeoffCanvas() {
                     {pShapes.map((s) => {
                       const cond = condById[s.condition_id];
                       const col = cond?.color || "#888";
-                      const sel = s.id === selectedId;
+                      const sel = s.id === selectedId || !!multi?.shapes.includes(s.id);
                       const pts = dn(s.verts_norm);
                       // Screen-constant strokes: zoom is a CSS transform on the
                       // stage div, which never enters this SVG's CTM — so
@@ -12582,6 +12688,15 @@ export default function TakeoffCanvas() {
                   </g>
                 );
               })}
+              {/* group selection: the box being dragged, and an outline round each selected note */}
+              {boxSel && <rect x={Math.min(boxSel.x0, boxSel.x1)} y={Math.min(boxSel.y0, boxSel.y1)} width={Math.abs(boxSel.x1 - boxSel.x0)} height={Math.abs(boxSel.y1 - boxSel.y0)} fill="rgba(31,92,255,0.08)" stroke="#1f5cff" strokeWidth={1.2 / tf.scale} strokeDasharray={`${5 / tf.scale} ${3 / tf.scale}`} pointerEvents="none" />}
+              {multi?.markups.length > 0 && markups.filter((m) => multi.markups.includes(m.id) && panelKeySet.has(m.sheet_id)).map((m) => {
+                const sp = panelByKey(m.sheet_id);
+                const q = [...(m.rect || []), m.at, m.target, m.from, m.to, ...(Array.isArray(m.pts) ? m.pts : [])].filter((v) => Array.isArray(v)).map(([nx, ny]) => [nx * sp.img.w + sp.xOffset, ny * sp.img.h]);
+                if (!q.length) return null;
+                const pad = 10 / tf.scale, xs = q.map((v) => v[0]), ys = q.map((v) => v[1]);
+                return <rect key={"msel" + m.id} x={Math.min(...xs) - pad} y={Math.min(...ys) - pad} width={Math.max(...xs) - Math.min(...xs) + pad * 2} height={Math.max(...ys) - Math.min(...ys) + pad * 2} fill="none" stroke={DS.selection.color} strokeWidth={2 / tf.scale} strokeDasharray={`${4 / tf.scale} ${3 / tf.scale}`} pointerEvents="none" />;
+              })}
               {/* IN-PROGRESS work draws in the INSTRUMENT color — the house cobalt pencil
                   (deduct keeps its danger red). Committed shapes wear the condition's own
                   color; the draft never mimics anyone's takeoff look. Solid, no dashes. */}
@@ -12799,6 +12914,25 @@ export default function TakeoffCanvas() {
           </div>
 
           {!(view === "gallery" || view === "picker") && <DrawingProgress importing={importing} transfers={transfers} />}
+          {multi && (multi.shapes.length + multi.markups.length) > 1 && (() => {
+            const n = multi.shapes.length + multi.markups.length;
+            const lf = shapes.filter((sh) => multi.shapes.includes(sh.id)).reduce((t, sh) => t + (Number(sh.computed?.perimeter_lf) || 0), 0);
+            const sf = shapes.filter((sh) => multi.shapes.includes(sh.id)).reduce((t, sh) => t + (sh.measure_role === "deduct" ? -1 : 1) * (Number(sh.computed?.area_sf) || 0), 0);
+            return (
+              <div data-multi-bar onPointerDown={(e) => e.stopPropagation()} style={{ position: "absolute", left: "50%", bottom: 18, transform: "translateX(-50%)", zIndex: 30, display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "0 6px 20px rgba(0,0,0,.14)", fontSize: 13, whiteSpace: "nowrap" }}>
+                <b>{n} selected</b>
+                <span style={{ color: "var(--ink-muted)" }}>{[multi.shapes.length && `${multi.shapes.length} takeoff${multi.shapes.length === 1 ? "" : "s"}`, multi.markups.length && `${multi.markups.length} note${multi.markups.length === 1 ? "" : "s"}`, lf > 0 && fl(lf), sf > 0 && fa(sf)].filter(Boolean).join(" · ")}</span>
+                {multi.shapes.length > 0 && (
+                  <select aria-label="Move the selected takeoffs to another assembly" value="" onChange={(e) => reassignMulti(e.target.value)} style={{ fontSize: 12.5, padding: "3px 6px" }}>
+                    <option value="">Change assembly…</option>
+                    {conditions.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}{c.spec?.description ? ` — ${String(c.spec.description).slice(0, 40)}` : ""}</option>)}
+                  </select>
+                )}
+                <button type="button" onClick={deleteMulti} style={{ border: "1px solid #e3b4ab", background: "#fff5f3", color: "#b03a26", padding: "4px 10px", cursor: "pointer", fontSize: 12.5 }}>Delete</button>
+                <button type="button" onClick={() => setMulti(null)} style={{ border: "1px solid var(--ink-faint)", background: "transparent", padding: "4px 10px", cursor: "pointer", fontSize: 12.5 }}>Clear</button>
+              </div>
+            );
+          })()}
           {status !== "ready" && (
             <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-muted)", fontSize: 15 }}>
               {status === "loading" && "Loading sheets…"}
