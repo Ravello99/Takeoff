@@ -5856,7 +5856,8 @@ export default function TakeoffCanvas() {
     let ids = [];
     if (made.length) {
       const res = dispatchShape({ type: "add", shapes: made });
-      ids = res.shapes.slice(-made.length).map((s) => s.id);  adoptWallColors([[condId, g.colors?.[key]]]);
+      ids = res.shapes.slice(-made.length).map((s) => s.id);
+      adoptWallColors([[condId, g.colors?.[key]]]);
     }
     for (const s of targets) decided[s] = { condId, shapeIds: ids.filter((_, k) => owner[k] === s) };
     const lf = made.reduce((n, s) => n + s.computed.perimeter_lf, 0);
