@@ -175,7 +175,13 @@ export function syncAssemblies(templates, library) {
       const lm = line.lib_id && byId.get(line.lib_id);
       if (!lm) return line;
       const patch = {};
-      for (const k of CATALOG_SYNC_FIELDS) if (lm[k] !== undefined && lm[k] !== line[k]) patch[k] = lm[k];
+      for (const k of CATALOG_SYNC_FIELDS) {
+        if (lm[k] === undefined) continue;
+        if (k === "unit_cost" && line.price_manual) continue;   // a price typed by hand stays
+        // lines priced in another unit than the catalog item (SF vs bag, box of 1,000 vs 8,000)
+        const v = k === "unit_cost" && Number(line.cost_factor) > 0 ? r2(Number(lm.unit_cost) * Number(line.cost_factor)) : lm[k];
+        if (v !== line[k]) patch[k] = v;
+      }
       if (!Object.keys(patch).length) return line;
       touched = true;
       return { ...line, ...patch };

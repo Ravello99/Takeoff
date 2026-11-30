@@ -230,6 +230,8 @@ import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
 import { findOpenings } from "../lib/doorOpenings";
 import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
+import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
+import PriceLinker from "../components/vanguard/PriceLinker.jsx";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import AiChat from "../components/vanguard/AiChat.jsx";
@@ -10084,6 +10086,30 @@ export default function TakeoffCanvas() {
   // stud sizes follow what the material library stocks; assemblies that call metal
   // studs by wood size ("2x4") or mm are rewritten to the size we order (3-5/8")
   useEffect(() => { setStockStuds(matLib); }, [matLib]);
+  // lines linked to the price list follow its prices (converted to the line's unit)
+  useEffect(() => {
+    if (!matLib.length || !conditions.length) return;
+    const next = repriceLinked(conditions, matLib);
+    if (next !== conditions) setConditions(next);
+  }, [matLib, conditions]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const [priceLinkOpen, setPriceLinkOpen] = useState(false);
+  // material lines on this takeoff with no price — the report and Assemblies flag them
+  const unpricedLines = useMemo(() => {
+    const names = new Set();
+    for (const c of conditions) if (usedCondIds.has(c.id)) for (const m of c.materials || []) if (m?.name && m.kind !== "labor" && !lineIsPriced(m)) names.add(m.name);
+    return names.size;
+  }, [conditions, usedCondIds]);
+  function applyPriceLinks(byCond) {
+    let n = 0;
+    setConditions((cs) => cs.map((c) => {
+      const list = byCond.get(c.id);
+      if (!list) return c;
+      const materials = (c.materials || []).map((m, mi) => { const hit = list.find((x) => x.mi === mi); if (!hit) return m; n++; return { ...m, ...hit.patch }; });
+      return { ...c, materials, updated_at: nowIso() };
+    }));
+    setPriceLinkOpen(false);
+    setTimeout(() => setCommitMsg(`Prices set on ${n} material line${n === 1 ? "" : "s"}. The report's costs update now.`), 0);
+  }
   useEffect(() => {
     if (!conditions.length) return;
     setStockStuds(matLib);
@@ -14096,10 +14122,19 @@ export default function TakeoffCanvas() {
           onApplyTemplate={applyTemplate}
           onMeasure={(id) => { activateCondition(id, { reassign: false }); setProjAsmOpen(false); }}
           onClose={() => setProjAsmOpen(false)}
+          onLinkPrices={() => setPriceLinkOpen(true)} unpricedCount={unpricedLines}
+        />
+      )}
+      {priceLinkOpen && (
+        <PriceLinker
+          assemblies={conditions.filter((c) => usedCondIds.has(c.id)).length ? conditions.filter((c) => usedCondIds.has(c.id)) : conditions}
+          library={matLib} onApply={applyPriceLinks} onClose={() => setPriceLinkOpen(false)}
+          title="Link prices — this takeoff's assemblies"
         />
       )}
       {showReport && (
         <ReportPanel
+          onLinkPrices={() => setPriceLinkOpen(true)}
           projectName={projectName} onProjectName={setProjectName}
           clientInfo={clientInfo} onClientInfo={setClientInfo} units={units}
           conditions={conditions} shapes={shapes} markups={markups} rfis={rfis}

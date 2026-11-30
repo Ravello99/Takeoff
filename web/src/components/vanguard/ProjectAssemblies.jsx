@@ -22,7 +22,7 @@ const numOrNull = (raw) => (raw === "" || raw == null ? null : Math.max(0, parse
 const sidesOf = (c) => c.board_sides ?? (sidesBase((c.materials || []).find((m) => m.scale === "layers")) || 2);
 const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || "");
 
-export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetWallHeight, onApplyTemplate, onMeasure, onClose }) {
+export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetWallHeight, onApplyTemplate, onMeasure, onClose, onLinkPrices, unpricedCount = 0 }) {
   const [scope, setScope] = useState("used");          // "used" | "all"
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(() => new Set());   // rows showing their materials
@@ -114,6 +114,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
           <button role="tab" aria-selected={scope === "all"} className={scope === "all" ? "is-on" : ""} onClick={() => setScope("all")}>All in project <span>{conditions.length}</span></button>
         </div>
         <input className="pa-search" placeholder="Find an assembly…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        {onLinkPrices && <button className="pa-btn" onClick={onLinkPrices} title="Match every material line to the price list">Link prices{unpricedCount > 0 && <span style={{ marginLeft: 6, color: "#a3401f" }}>· {unpricedCount} unpriced</span>}</button>}
         <div className="pa-add">
           <button className="pa-btn" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>+ Add from pre-made</button>
           {adding && (

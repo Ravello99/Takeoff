@@ -1,0 +1,39 @@
+/* Link prices — review list of assembly lines ↔ price list items */
+.pl-root { position: fixed; inset: 0; z-index: 1200; background: rgba(15, 20, 30, .38); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.pl-card { width: min(1180px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--paper-bright); color: var(--ink); font-family: var(--f-body); font-size: 13px; box-shadow: 0 18px 50px rgba(0, 0, 0, .25); border: 1px solid var(--ink-faint); }
+.pl-head { display: flex; justify-content: space-between; gap: 16px; padding: 16px 20px 8px; }
+.pl-head h2 { margin: 0 0 4px; font-size: 19px; }
+.pl-head p { margin: 0; max-width: 760px; }
+.pl-muted { color: var(--ink-muted); }
+.pl-close { border: none; background: transparent; font-size: 24px; line-height: 1; cursor: pointer; color: var(--ink); }
+.pl-bar { display: flex; align-items: center; gap: 12px; padding: 6px 20px 10px; border-bottom: 1px solid var(--ink-faint); flex-wrap: wrap; }
+.pl-seg { display: inline-flex; border: 1px solid var(--ink-faint); border-radius: 8px; overflow: hidden; }
+.pl-seg button { border: none; background: transparent; padding: 6px 11px; font: inherit; font-weight: 600; cursor: pointer; color: var(--ink); }
+.pl-seg button span { font-weight: 400; color: var(--ink-muted); margin-left: 3px; }
+.pl-seg button.is-on { background: var(--cobalt); color: var(--accent-contrast, #fff); }
+.pl-seg button.is-on span { color: inherit; opacity: .75; }
+.pl-warn { color: #a3401f; font-weight: 600; }
+.pl-body { flex: 1; overflow: auto; padding: 4px 20px 12px; }
+.pl-empty { padding: 20px 0; color: var(--ink-muted); }
+.pl-table { width: 100%; border-collapse: collapse; }
+.pl-table th { text-align: left; font-size: 11px; font-weight: 600; color: var(--ink-muted); padding: 6px 8px; border-bottom: 1px solid var(--ink-faint); position: sticky; top: 0; background: var(--paper-bright); }
+.pl-table td { padding: 7px 8px; border-bottom: 1px solid var(--ink-faint); vertical-align: top; }
+.pl-row-needs td { background: #fff7f3; }
+.pl-r { text-align: right !important; }
+.pl-badge { display: inline-block; padding: 2px 7px; border-radius: 10px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.pl-none { background: #fde3da; color: #a3401f; }
+.pl-check { background: #fff1c7; color: #7a5600; }
+.pl-match { background: #dcf3e4; color: #1d6b3d; }
+.pl-linked { background: #e6ecf7; color: #2a4a8a; }
+.pl-score { display: block; color: var(--ink-muted); font-size: 11px; margin-top: 3px; }
+.pl-line b { display: block; }
+.pl-line small, .pl-why { display: block; color: var(--ink-muted); font-size: 11.5px; margin-top: 2px; }
+.pl-pick select { width: 100%; max-width: 520px; padding: 5px 6px; font: inherit; }
+.pl-price { white-space: nowrap; }
+.pl-price small { color: var(--ink-muted); }
+.pl-manual input { width: 82px; padding: 4px 6px; font: inherit; margin: 0 2px; }
+.pl-foot { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--ink-faint); }
+.pl-foot .pl-muted { margin-right: auto; font-size: 12px; }
+.pl-btn { padding: 8px 14px; border: 1px solid var(--ink-faint); border-radius: 8px; background: var(--paper-bright); font: inherit; font-weight: 600; cursor: pointer; color: var(--ink); }
+.pl-primary { background: var(--cobalt); color: var(--accent-contrast, #fff); border-color: var(--cobalt); }
+.pl-primary:disabled { opacity: .5; cursor: default; }

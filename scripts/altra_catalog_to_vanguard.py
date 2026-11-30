@@ -97,7 +97,7 @@ for r in rows:
         t = {"gauge": sz, "length": ln + "\"", "head": head.lower(), "thread": thread, "point": point, "use": use, "finish": finish, "package": pkg}
         avail(r, t)
         drywall = use in ("drywall", "laminating")
-        add(r, Category="Fasteners", Product="Screws", Size=f"{sz} × {ln}\"", Name=f"Screws {sz} × {ln}\" {head.lower()} head, {thread + ' thread, ' if thread else ''}{point} point, {finish} ({pkg}) — {use}".replace(" ,", ","),
+        add(r, Category="Fasteners", Product="Screws", Size=f"{sz} × {ln}\"", Name=f"Screws {sz} × {ln}\" {head.lower()} head, {thread + ' thread, ' if thread else ''}{point} point{', ' + finish if finish else ''} ({pkg}) — {use}".replace(" ,", ","),
             Unit="box", Cost=price, **({"Coverage per": count, "Coverage basis": "area"} if drywall and count else {}),
             Note=("≈1 screw per SF of board" if drywall and count else ""), Tags=tagstr(t))
     elif cat == "Joint Compound":

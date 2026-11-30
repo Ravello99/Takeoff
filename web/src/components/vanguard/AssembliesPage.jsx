@@ -13,6 +13,8 @@ import { conditionTotals } from "../../lib/totals.js";
 import { DRYWALL_DEFAULTS } from "../../lib/drywallDefaults.js";
 import { LAYER_OPTIONS, STUD_OC_OPTIONS } from "../../lib/assembly.js";
 import { ColorSwatch, PALETTE } from "../hatches.jsx";
+import PriceLinker from "./PriceLinker.jsx";
+import { lineIsPriced, repriceLinked } from "../../lib/catalogMatch.js";
 import { LABOR_UNITS, guessLaborUnit, laborSummary } from "../../lib/labor.js";
 import { money } from "../../lib/materialCatalog.js";
 import { CATEGORIES, categoryOf, groupByCategory } from "../../lib/categories.js";
@@ -77,6 +79,7 @@ export default function AssembliesPage() {
   const [dragOver, setDragOver] = useState(false);
   const [rowDrag, setRowDrag] = useState(null);
   const [newMat, setNewMat] = useState(null);
+  const [linking, setLinking] = useState(false);
   const saveTimer = useRef({});
 
   useEffect(() => {
@@ -98,6 +101,7 @@ export default function AssembliesPage() {
   const updateTemplates = (next) => { setTemplates(next); persist("templates", next); };
   const updateLibrary = (next) => { setLibrary(next); persist("materials", next); };
 
+  const unpricedPremade = useMemo(() => new Set((templates || []).flatMap((x) => (x.materials || []).filter((m) => m?.name && m.kind !== "labor" && !lineIsPriced(m)).map((m) => m.name))).size, [templates]);
   const t = templates?.[selected];
   const patch = (p) => updateTemplates(templates.map((x, i) => (i === selected ? { ...x, ...p } : x)));
   const patchMat = (mi, p) => patch({ materials: t.materials.map((m, i) => (i === mi ? { ...m, ...p } : m)) });
@@ -149,7 +153,14 @@ export default function AssembliesPage() {
           <p className="vp-muted">Your company set — every new project starts with a copy. Each project's own assemblies (heights, insulation, drywall height…) are set inside that project, under <strong>Assemblies</strong>. <span className="va-status">{status}</span></p>
         </div>
         {error && <p className="vp-error">{error}</p>}
+        {templates.length > 0 && <button className="vp-btn" onClick={() => setLinking(true)} title="Match every material line to the price list">Link prices{unpricedPremade > 0 ? ` · ${unpricedPremade} unpriced` : ""}</button>}
       </div>
+      {linking && <PriceLinker assemblies={templates.map((x, i) => ({ ...x, id: x.id || `tpl${i}` }))} library={library} title="Link prices — pre-made assemblies"
+        onClose={() => setLinking(false)}
+        onApply={(byCond) => {
+          updateTemplates(templates.map((x, i) => { const list = byCond.get(x.id || `tpl${i}`); if (!list) return x; return { ...x, materials: x.materials.map((m, mi) => { const hit = list.find((y) => y.mi === mi); return hit ? { ...m, ...hit.patch } : m; }) }; }));
+          setLinking(false);
+        }} />}
 
       {templates.length === 0 && (
         <div className="va-banner">

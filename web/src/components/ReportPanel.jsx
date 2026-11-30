@@ -49,7 +49,7 @@ const sheetNum = (v, d = 1) => {
   return num(r, d);
 };
 
-export default function ReportPanel({ projectName, onProjectName, conditions, shapes, sheetLabel, sheetDims, onMarkedSet, markedSetDark, onClose, markups = [], rfis = [], scaleInfo = [], provenanceCounters = null, clientInfo = {}, onClientInfo, conditionColumns = [], shapeLabels = [], units = "imperial", rollByCond = null, conditionEditProposals = [] }) {
+export default function ReportPanel({ projectName, onProjectName, conditions, shapes, sheetLabel, sheetDims, onMarkedSet, markedSetDark, onClose, markups = [], rfis = [], scaleInfo = [], provenanceCounters = null, clientInfo = {}, onClientInfo, conditionColumns = [], shapeLabels = [], units = "imperial", rollByCond = null, conditionEditProposals = [], onLinkPrices = null }) {
   // proposals (#365): a pending condition-edit diff prints BESIDE the current
   // values — the row's numbers are always the current knobs; the chip says
   // what the agent proposed, and the JSON export carries the same rows.
@@ -97,6 +97,7 @@ export default function ReportPanel({ projectName, onProjectName, conditions, sh
   const labor = useMemo(() => laborSummary(rows), [rows]);   // Vanguard: priced labor lines
   const matCost = useMemo(() => matSummary.reduce((n, m) => n + (m.cost || 0), 0), [matSummary]);
   const hasCost = matSummary.some((m) => m.unit_cost != null);
+  const unpriced = matSummary.filter((m) => m.unit_cost == null);
   const money = (n) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const [showContribute, setShowContribute] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
@@ -902,6 +903,12 @@ export default function ReportPanel({ projectName, onProjectName, conditions, sh
             </p>
           </div>
         )}
+        {matSummary.length > 0 && unpriced.length > 0 && (
+          <div data-unpriced className="no-print" style={{ maxWidth: 980, margin: "26px auto 0", display: "flex", alignItems: "center", gap: 12, padding: "10px 14px", border: "1px solid #f0b9a6", background: "#fff4ef", color: "#7a2f14" }}>
+            <span style={{ flex: 1 }}><strong>{unpriced.length} material{unpriced.length === 1 ? "" : "s"} without a price</strong> — {hasCost ? "the totals below leave them out. Check each one marked “needs price”." : "no costs can be shown until the assemblies' materials are linked to the price list."}</span>
+            {onLinkPrices && <button type="button" onClick={onLinkPrices} style={{ border: "1px solid #c9643f", background: "#fff", color: "#7a2f14", padding: "6px 12px", fontWeight: 700, cursor: "pointer" }}>Link prices</button>}
+          </div>
+        )}
         {(hasCost || labor.lines.length > 0) && (
           <div style={{ maxWidth: 980, margin: "26px auto 0", display: "flex", gap: 12, flexWrap: "wrap" }}>
             {[["Materials", matCost], ["Labor", labor.total], ["Materials + labor", matCost + labor.total]].map(([k, v], i) => (
@@ -967,7 +974,7 @@ export default function ReportPanel({ projectName, onProjectName, conditions, sh
                     <td style={{ ...td, textAlign: "left" }}>{m.name}</td>
                     <td style={{ ...td, fontWeight: 700 }}>{num(m.qty, 2)}</td>
                     <td style={{ ...td, textAlign: "left", paddingLeft: 16, color: "var(--ink-muted)" }}>{m.unit || "—"}</td>
-                    {hasCost && <td style={td}>{m.unit_cost != null ? money(m.unit_cost) : "—"}</td>}
+                    {hasCost && <td style={td}>{m.unit_cost != null ? money(m.unit_cost) : <span style={{ color: "#a3401f", fontWeight: 700, fontSize: 11 }}>needs price</span>}</td>}
                     {hasCost && <td style={{ ...td, fontWeight: 700 }}>{m.cost != null ? money(m.cost) : "—"}</td>}
                   </tr>
                 ))}
