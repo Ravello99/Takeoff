@@ -5934,8 +5934,8 @@ export default function TakeoffCanvas() {
     const rows = [];
     for (const s of stopIdxs) for (const id of g.stops[s].ids) {
       const w = g.byId.get(id);
-      if (!w?.features) continue;
-      const y = assigned && !g.out.has(id) ? 1 : 0;
+      if (!w?.features || g.out.has(id)) continue;   // a run clicked off is set aside for its own stop, not judged here
+      const y = assigned ? 1 : 0;
       rows.push({ f: w.features, y, p: w.score ?? null, tag: w.tag });
     }
     if (rows.length) sendWallDecisions({ project: store?.projectId || projectName || "", sheet: g.key, feature_version: FEATURE_VERSION, rows });
@@ -5973,15 +5973,37 @@ export default function TakeoffCanvas() {
     for (const s of targets) decided[s] = { condId, shapeIds: ids.filter((_, k) => owner[k] === s) };
     const lf = made.reduce((n, s) => n + s.computed.perimeter_lf, 0);
     guideTrain(g, targets, true);
-    const next = { ...g, decided, suggest: { ...g.suggest, [key]: condId }, added: g.added + made.length, lf: g.lf + lf };
+    const next = isolateOut({ ...g, decided, suggest: { ...g.suggest, [key]: condId }, added: g.added + made.length, lf: g.lf + lf }, targets);
     guideAdvance(next);
     if (all && targets.length > 1) setCommitMsg(`${cond.finish_tag} added at ${targets.length} stops (${fl(lf)}) — ⌘Z undoes.`);
+  }
+  // runs clicked off a stop leave it: each becomes a stop of its own at the end
+  // of the walk-through, so it can be given a different type (or none) later
+  function isolateOut(g, targets) {
+    const extra = [], stops = g.stops.slice(), out = new Set(g.out);
+    for (const si of targets) {
+      const st = stops[si];
+      const off = st.ids.filter((id) => out.has(id));
+      if (!off.length) continue;
+      const keep = st.ids.filter((id) => !out.has(id));
+      stops[si] = { ...st, ids: keep, lf: +keep.reduce((n, id) => n + (g.byId.get(id)?.lengthFt || 0), 0).toFixed(1) };
+      for (const id of off) {
+        const w = g.byId.get(id);
+        out.delete(id);
+        if (!w) continue;
+        extra.push({ key: `${wfKey(w)}~solo${id}`, ids: [id], solo: true,
+          bbox: [Math.min(w.a[0], w.b[0]), Math.min(w.a[1], w.b[1]), Math.max(w.a[0], w.b[0]), Math.max(w.a[1], w.b[1])], lf: +w.lengthFt.toFixed(1) });
+      }
+    }
+    if (!extra.length) return g;
+    setCommitMsg(`${extra.length} run${extra.length === 1 ? "" : "s"} set aside — ${extra.length === 1 ? "it comes" : "they come"} up on ${extra.length === 1 ? "its" : "their"} own at the end.`);
+    return { ...g, stops: [...stops, ...extra], out };
   }
   function guideNotWall() {
     const g = wallGuideRef.current;
     if (!g || g.i >= g.stops.length) return;
     guideTrain(g, [g.i], false);
-    guideAdvance({ ...g, decided: { ...g.decided, [g.i]: { none: true } } });
+    guideAdvance(isolateOut({ ...g, decided: { ...g.decided, [g.i]: { none: true } } }, [g.i]));
   }
   function guideSkip() { const g = wallGuideRef.current; if (g && g.stops.length) guideGo(g, g.i >= g.stops.length ? 0 : (g.i + 1) % g.stops.length); }
   function guideBack() { const g = wallGuideRef.current; if (g && g.stops.length) guideGo(g, g.i <= 0 ? g.stops.length - 1 : Math.min(g.i, g.stops.length) - 1); }
@@ -13321,7 +13343,7 @@ export default function TakeoffCanvas() {
           return (
             <div data-wall-guide-card style={card}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
-                <span><b style={{ fontSize: 15 }}>What wall type is this?</b> <span style={{ opacity: 0.7 }}>· {inRuns.length} run{inRuns.length === 1 ? "" : "s"}, {fl(lf)} · {tag ? <>{tagWhy} <b>{tag}</b>{tagWhy === "tagged" ? " on the plan" : tagWhy === "looks like your" ? " example" : " walls"}</> : <>{th}" thick, no tag</>}</span></span>
+                <span><b style={{ fontSize: 15 }}>What wall type is this?</b> <span style={{ opacity: 0.7 }}>· {st.solo ? "set aside earlier · " : ""}{inRuns.length} run{inRuns.length === 1 ? "" : "s"}, {fl(lf)} · {tag ? <>{tagWhy} <b>{tag}</b>{tagWhy === "tagged" ? " on the plan" : tagWhy === "looks like your" ? " example" : " walls"}</> : <>{th}" thick, no tag</>}</span></span>
                 <span style={{ display: "inline-flex", alignItems: "center", gap: 10, whiteSpace: "nowrap" }}>
                   <span style={{ opacity: 0.6 }}>Stop {g.i + 1} of {total}</span>
                   <button type="button" onClick={() => setWallGuide(null)} title="Stop (Esc) — what you've added stays" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
@@ -13357,7 +13379,7 @@ export default function TakeoffCanvas() {
                   {g.doorMarks?.length > 0 && <button type="button" onClick={guideAddOpenings} style={btn(false)} title="Add the door openings for the walls taken off so far (run again any time — doors already added are skipped)">Doors ({g.doorMarks.length})</button>}
                   <button type="button" onClick={() => setWallGuide((x) => x && { ...x, fill: x.fill ? null : (sug || picks[0]?.id || null) })} style={btn(!!g.fill)} title="Click a wall the walk-through missed — it fills along the wall to the next corner">{g.fill ? "Filling — click walls" : "Fill a missed wall"}</button>
                   {g.fill && <select aria-label="Fill with" value={g.fill} onChange={(e) => setWallGuide((x) => x && { ...x, fill: e.target.value })} style={{ padding: "5px 6px", fontSize: 12.5 }}>{picks.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>}
-                  <span style={{ marginLeft: "auto", opacity: 0.6, fontSize: 12 }}>{g.fill ? "click a wall to fill it · press the button again to stop" : `${sug ? "Enter = highlighted type · " : ""}click a run to leave it out`}</span>
+                  <span style={{ marginLeft: "auto", opacity: 0.6, fontSize: 12 }}>{g.fill ? "click a wall to fill it · press the button again to stop" : `${sug ? "Enter = highlighted type · " : ""}click a run to set it aside — it comes back on its own at the end`}</span>
                 </div>
               </>)}
             </div>
