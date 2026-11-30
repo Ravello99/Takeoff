@@ -6,7 +6,8 @@
 // labor_* that assemblies use):
 //   category, product, size, gauge, flange, length, manufacturer, supplier,
 //   sku, unit_cost (number, $ per purchase unit), cost_updated (ISO date),
-//   price_history [{ date, cost, source }] (newest first, capped)
+//   price_history [{ date, cost, source }] (newest first, capped),
+//   tags ("key=value; key=value" — fire, thickness, moisture, r_value, head…)
 //
 // Price-list import is a pipeline built so AI can join it later:
 //   rows (from a CSV today — from an AI read of a supplier's PDF booklet
@@ -61,6 +62,7 @@ export const CSV_COLUMNS = [
   ["flange", "Flange"], ["length", "Length"], ["manufacturer", "Manufacturer"], ["supplier", "Supplier"],
   ["name", "Name"], ["unit", "Unit"], ["unit_cost", "Cost"], ["per", "Coverage per"], ["basis", "Coverage basis"],
   ["labor_rate", "Labor rate"], ["labor_unit", "Labor unit"], ["note", "Note"], ["cost_updated", "Price date"],
+  ["tags", "Tags"],   // "fire=type-x; thickness=5/8\"; moisture=yes" — properties the AI picks products by
 ];
 
 const esc = (v) => {
@@ -155,7 +157,7 @@ export function applyChanges(library, { changes = [], added = [] }, source, newI
   const next = library.map((m) => (byId.has(m.id) ? withPrice(m, byId.get(m.id).new, source) : m));
   for (const r of added) {
     const base = { id: newId(), name: r.name || buildName(r), unit: r.unit || "ea", per: r.per || 1, basis: r.basis || "area", round: true, note: r.note || "",
-      ...Object.fromEntries(["category", "product", "size", "gauge", "flange", "length", "manufacturer", "supplier", "sku", "labor_unit"].filter((k) => r[k]).map((k) => [k, r[k]])),
+      ...Object.fromEntries(["category", "product", "size", "gauge", "flange", "length", "manufacturer", "supplier", "sku", "labor_unit", "tags"].filter((k) => r[k]).map((k) => [k, r[k]])),
       ...(r.labor_rate ? { labor_rate: r.labor_rate } : {}) };
     next.push(r.unit_cost != null ? withPrice(base, r.unit_cost, source) : base);
   }

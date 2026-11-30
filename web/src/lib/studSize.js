@@ -17,7 +17,7 @@ export function setStockStuds(materials) {
   const ds = new Set();
   for (const m of materials || []) {
     const text = `${m?.product || ""} ${m?.name || ""}`;
-    if (!/stud/i.test(text) || /track|channel|furring|wood/i.test(m?.product || "")) continue;
+    if (!/stud/i.test(text) || /track|channel|furring|wood/i.test(m?.product || "") || /structural/i.test(text)) continue;   // partitions snap to drywall studs
     const d = studDepthIn(String(m?.size || "")) || studDepthIn(text);
     if (d) ds.add(d);
   }
