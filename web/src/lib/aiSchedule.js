@@ -4,6 +4,7 @@
 // then adjusted: tag, description, stud size/gauge/spacing, board layers,
 // height, insulation. Estimators review every row before it's created.
 import { DRYWALL_DEFAULTS } from "./drywallDefaults.js";
+import { metalStudSize, fixStudText } from "./studSize.js";
 
 const byTag = (tag) => DRYWALL_DEFAULTS.find((t) => t.finish_tag === tag);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -20,8 +21,8 @@ export function normalizeWall(w) {
   const sides = num(w?.sides);
   return {
     tag: str(w?.tag) || "?",
-    description: str(w?.description),
-    stud_size: str(w?.stud_size),
+    description: fixStudText(str(w?.description)),
+    stud_size: metalStudSize(str(w?.stud_size)) || str(w?.stud_size),   // "2x4" / "92mm" → 3-5/8" (or the closest stocked size)
     stud_gauge: str(w?.stud_gauge).replace(/\s*(gauge|ga\.?)$/i, "ga"),
     stud_oc: [12, 16, 19.2, 24].includes(num(w?.stud_oc)) ? num(w?.stud_oc) : (num(w?.stud_oc) || 16),
     board: str(w?.board),

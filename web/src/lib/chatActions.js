@@ -1,6 +1,7 @@
 // AI chat → proposed changes to the project's assemblies. The chat only
 // PROPOSES; each action is summarised in plain words and applied when the
 // estimator says so. Pure: conditions in, conditions out.
+import { metalStudSize, fixStudText } from "./studSize.js";
 import { normalizeWall, wallToAssembly, renameWallMaterials } from "./aiSchedule.js";
 import { DRYWALL_DEFAULTS } from "./drywallDefaults.js";
 
@@ -49,8 +50,9 @@ function setFields(c, f) {
   if (f.fire_rated != null) n.fire_rated = !!f.fire_rated;
   if (f.insul_type != null && f.insul_type in INSUL) n.insul_type = f.insul_type;
   if (f.category) n.category = String(f.category);
-  if (f.description) n.spec = { ...(n.spec || {}), description: String(f.description) };
-  if (f.stud_size || f.stud_gauge || f.board) n.materials = renameWallMaterials(n.materials, { stud_size: f.stud_size, stud_gauge: f.stud_gauge, board: f.board });
+  if (f.description) n.spec = { ...(n.spec || {}), description: fixStudText(String(f.description)) };
+  const studSize = f.stud_size ? (metalStudSize(f.stud_size) || f.stud_size) : "";
+  if (studSize || f.stud_gauge || f.board) n.materials = renameWallMaterials(n.materials, { stud_size: studSize, stud_gauge: f.stud_gauge, board: f.board });
   return n;
 }
 

@@ -229,6 +229,7 @@ import { findGridRooms } from "../lib/ceilingRooms";
 import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
 import { findOpenings } from "../lib/doorOpenings";
 import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
+import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import AiChat from "../components/vanguard/AiChat.jsx";
@@ -10080,6 +10081,18 @@ export default function TakeoffCanvas() {
   const condById = Object.fromEntries(conditions.map((c) => [c.id, c]));
   // the assemblies this takeoff uses (any sheet) — the Takeoffs panel and the Assembly picker lead with these
   const usedCondIds = useMemo(() => new Set(shapes.map((sh) => sh.condition_id)), [shapes]);
+  // stud sizes follow what the material library stocks; assemblies that call metal
+  // studs by wood size ("2x4") or mm are rewritten to the size we order (3-5/8")
+  useEffect(() => { setStockStuds(matLib); }, [matLib]);
+  useEffect(() => {
+    if (!conditions.length) return;
+    setStockStuds(matLib);
+    let n = 0;
+    const libByName = new Map(matLib.map((m) => [String(m.name || "").trim().toLowerCase(), m.id]));
+    const relink = (m) => (m.lib_id || !libByName.has(String(m.name).trim().toLowerCase()) ? m : { ...m, lib_id: libByName.get(String(m.name).trim().toLowerCase()) });
+    const next = conditions.map((c) => { const f = fixAssemblyStuds(c); if (f !== c) { n++; return { ...f, materials: (f.materials || []).map(relink), updated_at: nowIso() }; } return c; });
+    if (n) { setConditions(next); setCommitMsg(`Stud sizes fixed on ${n} assembl${n === 1 ? "y" : "ies"} (wood sizes like 2x4 → the steel stud we order).`); }
+  }, [conditions, matLib]);   // eslint-disable-line react-hooks/exhaustive-deps
   // once per project: assemblies taken off in the same inherited colour get their own
   useEffect(() => {
     const pid = store?.projectId || projectName;

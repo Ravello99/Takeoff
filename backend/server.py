@@ -48,7 +48,7 @@ SCHEDULE_PROMPT = """You are reading a PARTITION (WALL TYPE) SCHEDULE or wall-ty
 List EVERY wall type shown. Return ONLY a JSON array, no prose, no markdown. Each item:
 {"tag": "wall type mark exactly as shown, e.g. 1A, W3, P-2",
  "description": "the schedule's own description in one line",
- "stud_size": "e.g. 3-5/8\" or 6\" or 2-1/2\" C-H, or \"\" if none",
+ "stud_size": "e.g. 3-5/8\" or 6\" or 2-1/2\" C-H, or \"\" if none (wood names for metal studs: 2x4 -> 3-5/8\", 2x6 -> 6\", 2x3 -> 2-1/2\")",
  "stud_gauge": "e.g. 20ga, 25ga, or \"\"",
  "stud_oc": number in inches (12, 16, 19.2, 24) or null,
  "board": "board type, e.g. 5/8\" Type X",
@@ -72,7 +72,7 @@ them into the base assembly; list each one under "variables".
 Return ONLY one JSON object, no prose:
 {"tag": "the wall type mark exactly as shown",
  "description": "one line in plain words, e.g. 92mm 25ga studs @ 16\" o.c., 1 layer 5/8\" Type X each side, to deck",
- "stud_size": "e.g. 3-5/8\" or 92mm, or \"\"", "stud_gauge": "e.g. 25ga or 20ga, or \"\"", "stud_oc": inches (12, 16, 19.2, 24) or null,
+ "stud_size": "e.g. 3-5/8\" or 92mm, or \"\" (metal studs called by wood size: 2x4 -> 3-5/8\", 2x6 -> 6\", 2x3 -> 2-1/2\")", "stud_gauge": "e.g. 25ga or 20ga, or \"\"", "stud_oc": inches (12, 16, 19.2, 24) or null,
  "board": "base board type, e.g. 5/8\" Type X", "layers_per_side": number or null, "sides": 1 or 2,
  "height": "to deck" or "above ceiling" or the text shown, "fire_rating": "", "insulation": "e.g. 3\" mineral wool or \"\"",
  "stc": "", "shaft_wall": false, "furring": false, "notes": "anything important not captured above",
@@ -93,7 +93,7 @@ Reply with ONLY one JSON object, no prose outside it:
    {"type": "remove_material", "tag": "W2", "name": "part of the material's name"},
    {"type": "add_variable", "tag": "W2", "label": "Washroom board", "where": "in washrooms", "kind": "swap"|"add"|"note", "replaces": "5/8\" Type X", "with": "5/8\" Type X MR", "share_pct": 0},
    {"type": "delete_assembly", "tag": "W9"}]}
-Assembly fields: height_ft (framing height), stud_size (e.g. 3-5/8\"), stud_gauge (e.g. 20ga), stud_oc_in (12|16|19.2|24),
+Assembly fields: height_ft (framing height), stud_size (e.g. 3-5/8\"; steel sizes, so 2x4 -> 3-5/8\", 2x6 -> 6\"), stud_gauge (e.g. 20ga), stud_oc_in (12|16|19.2|24),
 board (e.g. 5/8\" Type X), board_layers (per side, 1-3), board_sides (1|2), insul_type (""|"batt"|"mineral_wool"|"sound"),
 insul_height_ft, board_to ("deck"|"ceiling"|"custom"), ceiling_height_ft, board_above_ceiling_ft, board_height_ft,
 fire_rated (true|false), waste_pct, description.
