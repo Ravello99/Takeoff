@@ -328,6 +328,14 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, out["models"]), (200, ["Qwen/Qwen3.5-9B"]))
             self.assertEqual(seen["auth"], "Bearer k-secret")   # key stays server-side
             self.assertTrue(admin.req("GET", "/api/status")[1]["ai_enabled"])
+            # keep-warm: one ping at a time, then "ready" (a Pod checks /models)
+            s, out, _ = admin.req("POST", "/api/ai/warm")
+            self.assertEqual(s, 200)
+            for _ in range(50):
+                if admin.req("GET", "/api/ai/warm")[1]["state"] == "ready": break
+                time.sleep(0.05)
+            self.assertEqual(admin.req("GET", "/api/ai/warm")[1]["state"], "ready")
+            self.assertEqual(admin.req("POST", "/api/ai/warm")[1]["state"], "ready")   # fresh: no new ping
             # read a schedule: fenced JSON is parsed, image + answer logged
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"image": img, "hint": "all walls to deck"})
             self.assertEqual((s, out["walls"][0]["tag"], out["model"]), (200, "1A", "Qwen/Qwen3.5-9B"))

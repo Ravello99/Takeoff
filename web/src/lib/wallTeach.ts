@@ -141,3 +141,41 @@ export function fillChain<W extends FoundWall>(walls: W[], start: W, gapPx: numb
   while (lo - 1 >= 0 && reachLo - cand[lo - 1].hi <= gapPx) { lo--; reachLo = Math.min(reachLo, cand[lo].lo); }
   return cand.slice(lo, hi + 1).map((c) => c.w);
 }
+
+/** A whole wall schedule boxed at once → one box per wall type. The wall-type
+ *  marks (tag-shaped text, or the project's own tags) are found inside; marks
+ *  that line up in a column split it into rows, marks side by side split it
+ *  into columns (cards in a grid get both). Each box runs from its mark to the
+ *  next mark down (or across), so the type's lines fall inside it. */
+export function splitSchedule(spans: TextSpan[], r: Rect, knownTags: string[] = []): { tag: string; rect: Rect }[] {
+  const known = new Set(knownTags.map((t) => t.trim().toUpperCase()));
+  const marks = spans.filter((s) => {
+    const x = (s.x0 + s.x1) / 2, y = (s.y0 + s.y1) / 2, t = (s.str || "").trim().toUpperCase();
+    return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3] && (known.has(t) || TAG_LIKE.test(t));
+  });
+  if (!marks.length) return [];
+  // a mark repeated inside one entry ("see W2") is a mention: keep each tag's first, top-left
+  const firstOf = new Map<string, TextSpan>();
+  for (const m of [...marks].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) { const t = m.str.trim().toUpperCase(); if (!firstOf.has(t)) firstOf.set(t, m); }
+  const tags = [...firstOf.values()];
+  const h = Math.max(4, ...tags.map((t) => t.y1 - t.y0));
+  // columns of marks
+  const cols: TextSpan[][] = [];
+  for (const t of [...tags].sort((a, b) => a.x0 - b.x0)) {
+    const c = cols.find((col) => Math.abs(col[0].x0 - t.x0) < 3 * h);
+    if (c) c.push(t); else cols.push([t]);
+  }
+  cols.sort((a, b) => a[0].x0 - b[0].x0);
+  const out: { tag: string; rect: Rect }[] = [];
+  cols.forEach((col, ci) => {
+    col.sort((a, b) => a.y0 - b.y0);
+    const x0 = ci === 0 ? r[0] : Math.max(r[0], col[0].x0 - h);
+    const x1 = ci + 1 < cols.length ? Math.max(x0 + h, cols[ci + 1][0].x0 - h) : r[2];
+    col.forEach((t, k) => {
+      const y0 = k === 0 && cols.every((c) => c[0].y0 >= t.y0 - 2 * h) ? r[1] : Math.max(r[1], t.y0 - 0.6 * h);
+      const y1 = k + 1 < col.length ? col[k + 1].y0 - 0.6 * h : r[3];
+      out.push({ tag: t.str.trim().toUpperCase(), rect: [x0, y0, x1, Math.max(y0 + h, y1)] });
+    });
+  });
+  return out;
+}

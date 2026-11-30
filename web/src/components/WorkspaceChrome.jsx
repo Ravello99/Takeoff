@@ -5,9 +5,16 @@ import "./workspaceChrome.css";
 
 // Workspace chrome. All actions are supplied by the existing canvas;
 // this component owns only navigation, search and disclosure state.
+const AI_TIP = {
+  ready: "AI is awake and ready",
+  starting: "AI is starting up — the first answer can take a minute",
+  asleep: "AI is asleep (no activity for 3 minutes) — it wakes when you're back",
+  offline: "Can't reach the AI server — check AI settings on the Team page",
+};
+
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
   onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onFocus, onClassic,
-  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false }) {
+  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false, aiStatus = "off", onAiChat = null, aiChatOpen = false }) {
   // One calm header in every mode: where you are, the three places you go
   // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
   // files, review, markups, layout, help — lives in More, so the row never
@@ -32,6 +39,9 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
         {onProjectAssemblies && <button type="button" aria-pressed={projectAssembliesOpen} onClick={onProjectAssemblies} title="This project's assemblies — heights, drywall height, insulation, layers"><Icon name="sliders" size={16} />Assemblies</button>}
       </nav>
       <div className="calm-header-actions">
+        {aiStatus !== "off" && (onAiChat
+          ? <button type="button" aria-pressed={aiChatOpen} onClick={onAiChat} className={`vg-ai vg-ai-${aiStatus}`} title={AI_TIP[aiStatus]}><span className="vg-ai-dot" />Ask AI</button>
+          : <span className={`vg-ai vg-ai-${aiStatus}`} title={AI_TIP[aiStatus]}><span className="vg-ai-dot" />AI</span>)}
         <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool, sheet or action"><Icon name="search" size={16} /><span>Search</span><kbd>{keyText("⌘K")}</kbd></button>
         <button type="button" onClick={onOpen} title="Add plans — PDF, image, or a .zip plan set (or drop them on the canvas)"><Icon name="plus" size={16} /><span>Add plans</span></button>
         {presence}

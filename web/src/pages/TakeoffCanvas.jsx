@@ -229,7 +229,7 @@ import { findGridRooms } from "../lib/ceilingRooms";
 import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
 import { findOpenings } from "../lib/doorOpenings";
 import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
-import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain } from "../lib/wallTeach";
+import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
@@ -5145,6 +5145,43 @@ export default function TakeoffCanvas() {
   }, [focusPanel, toImage]);
   const currentSheetLabel = () => { const k = focusPanel?.key || sheetKey; const { file, page: pg } = parseSheetKey(k || ""); return sheetDisplayName(sheetInfo[k]) || labelsForFile(labelsByFile, file)[pg] || (pg > 1 ? `${file} p${pg}` : file); };
   useEffect(() => { vanguardApi("GET", "/api/status").then((st) => setAiEnabled(!!st?.ai_enabled), () => setAiEnabled(false)); }, []);
+  // Keep the AI awake while someone is working: a ping when the project opens,
+  // then every 45 s while there's been input (mouse, keys, wheel) in the last
+  // 3 minutes. Idle longer and the pings stop — the AI server can sleep. (On
+  // RunPod Serverless set the endpoint's Idle Timeout to 60 s or more.)
+  const [aiStatus, setAiStatus] = useState("off");   // off | starting | ready | asleep | offline
+  const aiLastInput = useRef(Date.now());
+  useEffect(() => {
+    if (!aiEnabled) { setAiStatus("off"); return; }
+    let live = true, idle = false;
+    const ping = () => vanguardApi("POST", "/api/ai/warm").then((r) => {
+      if (!live) return;
+      setAiStatus(r.state === "ready" && !r.starting ? "ready" : r.state === "offline" ? "offline" : "starting");
+    }, () => live && setAiStatus("offline"));
+    const poke = () => {
+      const was = idle;
+      aiLastInput.current = Date.now(); idle = false;
+      if (was) ping();                           // back from a break: wake it straight away
+    };
+    let lastMove = 0;
+    const onMove = () => { const t = Date.now(); if (t - lastMove > 2000) { lastMove = t; poke(); } };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerdown", poke, { passive: true });
+    window.addEventListener("keydown", poke, { passive: true });
+    window.addEventListener("wheel", onMove, { passive: true });
+    ping();
+    const tick = setInterval(() => {
+      if (Date.now() - aiLastInput.current > 3 * 60 * 1000) { if (!idle) { idle = true; setAiStatus((st) => (st === "offline" ? st : "asleep")); } return; }
+      ping();
+    }, 45 * 1000);
+    // while it's starting, check more often so the light turns green promptly
+    const fast = setInterval(() => { if (!idle) vanguardApi("GET", "/api/ai/warm").then((r) => { if (live && r.state === "ready" && !r.starting) setAiStatus("ready"); else if (live && r.state === "offline") setAiStatus("offline"); }, () => {}); }, 8000);
+    return () => {
+      live = false; clearInterval(tick); clearInterval(fast);
+      window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerdown", poke);
+      window.removeEventListener("keydown", poke); window.removeEventListener("wheel", onMove);
+    };
+  }, [aiEnabled]);
   function openReadSchedule() {
     if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
     setSchedOpen(true);
@@ -5293,14 +5330,28 @@ export default function TakeoffCanvas() {
     const spans = await ensureTextSpans(key).catch(() => []);
     const text = textIn(spans, r);
     if (st.tool === "entry") {
+      // bulk: the tool stays armed — box every wall type, then the items
       const id = `e${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [] }], active: s.entries.length, tool: "item" });
-      setCommitMsg(`Wall type boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : ""}. Now box each item in it that's in our scope — skip what's by others.`);
+      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [] }], active: s.entries.length });
+      setCommitMsg(`Wall type ${st.entries.length + 1} boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : ""}. Box the next one, or switch to "Box items in our scope".`);
       return;
     }
-    if (st.tool === "item" && st.active >= 0) {
+    if (st.tool === "split") {
+      const parts = splitSchedule(spans, r, conditions.filter(isWallCond).map((c) => c.finish_tag || ""));
+      if (!parts.length) { setCommitMsg("Couldn't find wall type marks in that box — box each wall type yourself instead."); return; }
+      const base = Date.now().toString(36);
+      setSchedTeach((s) => s && { ...s, entries: [...s.entries, ...parts.map((pt, k) => ({ id: `e${base}${k}`, key, rect: pt.rect, text: textIn(spans, pt.rect), items: [] }))], active: s.entries.length, tool: "item" });
+      setCommitMsg(`Split into ${parts.length} wall types (${parts.slice(0, 10).map((pt) => pt.tag).join(", ")}${parts.length > 10 ? "…" : ""}). Now box — or tick — the items in our scope for each.`);
+      return;
+    }
+    if (st.tool === "item") {
+      // an item belongs to the wall type it sits in (bulk: no need to pick the type first)
+      const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
+      const owner = st.entries.findIndex((en) => en.key === key && cx >= en.rect[0] && cx <= en.rect[2] && cy >= en.rect[1] && cy <= en.rect[3]);
+      const ei = owner >= 0 ? owner : st.active;
+      if (ei < 0) { setCommitMsg("Box a wall type first — items go inside it."); return; }
       const id = `i${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, entries: s.entries.map((en, k) => (k === s.active ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || "") }] } : en)) });
+      setSchedTeach((s) => s && { ...s, active: ei, entries: s.entries.map((en, k) => (k === ei ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || "") }] } : en)) });
     }
   }
   useEffect(() => {
@@ -5319,18 +5370,24 @@ export default function TakeoffCanvas() {
     const st = schedTeachRef.current;
     if (!st?.entries.length) return;
     if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
-    const results = [];
-    for (const [k, en] of st.entries.entries()) {
-      schedPatch({ busy: `Building ${k + 1} of ${st.entries.length}…`, tool: null });
+    const results = new Array(st.entries.length);
+    let done = 0;
+    schedPatch({ busy: `Building ${st.entries.length} assembl${st.entries.length === 1 ? "y" : "ies"}…`, tool: null });
+    const one = async (en, k) => {
       let image = null;
       try { const c = await renderCropCanvas(en.key, en.rect); image = c.cv.toDataURL("image/jpeg", 0.9); c.cv.width = c.cv.height = 0; } catch { image = null; }
       try {
         const r = await vanguardApi("POST", "/api/ai/build-assembly", { json: { image, entry_text: en.text, items: en.items.map((i) => ({ text: i.text, conditional: i.conditional })), hint: st.hint } });
         const w = r.wall ? normalizeWall(r.wall) : null;
         const exists = w && conditions.find((c) => (c.finish_tag || "").trim().toUpperCase() === w.tag.trim().toUpperCase());
-        results.push({ entryId: en.id, wall: w, error: r.error || "", include: !!w, update: !!exists, logId: r.log_id });
-      } catch (e) { results.push({ entryId: en.id, wall: null, error: String(e?.message || e), include: false }); }
-    }
+        results[k] = { entryId: en.id, wall: w, error: r.error || "", include: !!w, update: !!exists, logId: r.log_id };
+      } catch (e) { results[k] = { entryId: en.id, wall: null, error: String(e?.message || e), include: false }; }
+      done++;
+      schedPatch({ busy: `Building assemblies… ${done} of ${st.entries.length}` });
+    };
+    // two at a time: quicker, and gentle on one AI worker
+    const queue = st.entries.map((en, k) => [en, k]);
+    await Promise.all([0, 1].map(async () => { while (queue.length) { const [en, k] = queue.shift(); await one(en, k); } }));
     schedPatch({ busy: "", results });
   }
   function schedAdd() {
@@ -10766,6 +10823,7 @@ export default function TakeoffCanvas() {
         ]}
         presence={<PresenceChip bridge={store.syncBridge} />}
         onProjectAssemblies={() => setProjAsmOpen((v) => !v)} projectAssembliesOpen={projAsmOpen}
+        aiStatus={aiStatus}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
           {!conditions.length && <option value="">No assemblies</option>}
@@ -12189,9 +12247,9 @@ export default function TakeoffCanvas() {
                         {st.entries.map((en, k) => en.key === p.key && <g key={en.id}>
                           <rect x={en.rect[0]} y={en.rect[1]} width={en.rect[2] - en.rect[0]} height={en.rect[3] - en.rect[1]} fill="#1f5cff" fillOpacity={k === st.active ? 0.05 : 0.02} stroke="#1f5cff" strokeWidth={(k === st.active ? 2.5 : 1.5) / z} />
                           <text x={en.rect[0] + 3 / z} y={en.rect[1] - 4 / z} fontSize={12 / z} fontWeight={800} fill="#1f5cff">{`Wall type ${k + 1}`}</text>
-                          {en.items.map((it) => <rect key={it.id} x={it.rect[0]} y={it.rect[1]} width={it.rect[2] - it.rect[0]} height={it.rect[3] - it.rect[1]} fill={it.conditional ? "#f59e0b" : "#10b981"} fillOpacity={0.22} stroke={it.conditional ? "#d97706" : "#059669"} strokeWidth={1.4 / z} />)}
+                          {en.items.filter((it) => it.rect).map((it) => <rect key={it.id} x={it.rect[0]} y={it.rect[1]} width={it.rect[2] - it.rect[0]} height={it.rect[3] - it.rect[1]} fill={it.conditional ? "#f59e0b" : "#10b981"} fillOpacity={0.22} stroke={it.conditional ? "#d97706" : "#059669"} strokeWidth={1.4 / z} />)}
                         </g>)}
-                        {setupBox?.sched && setupBox.key === p.key && <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="none" stroke={st.tool === "entry" ? "#1f5cff" : "#059669"} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />}
+                        {setupBox?.sched && setupBox.key === p.key && <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="none" stroke={st.tool === "item" ? "#059669" : "#1f5cff"} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />}
                       </g>;
                     })()}
                     {/* Find walls setup — the AI boxes and the box being dragged, on whichever sheet they're on */}
@@ -12904,7 +12962,8 @@ export default function TakeoffCanvas() {
               </>) : (<>
                 <div style={{ margin: "8px 0", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
                   <button type="button" style={btn(st.tool === "entry")} onClick={() => schedPatch((s) => ({ tool: s.tool === "entry" ? null : "entry" }))}>1 · {st.tool === "entry" ? "Drag around one wall type…" : st.entries.length ? "Next wall type" : "Box a wall type"}</button>
-                  <button type="button" style={btn(st.tool === "item")} disabled={st.active < 0} onClick={() => schedPatch((s) => ({ tool: s.tool === "item" ? null : "item" }))}>2 · {st.tool === "item" ? "Drag around each item in scope…" : "Box items in our scope"}</button>
+                  <button type="button" style={btn(st.tool === "split")} onClick={() => schedPatch((s) => ({ tool: s.tool === "split" ? null : "split" }))} title="Box the whole schedule — it's split into one box per wall type by their marks">{st.tool === "split" ? "Drag around the whole schedule…" : "or box the whole schedule"}</button>
+                  <button type="button" style={btn(st.tool === "item")} disabled={!st.entries.length} onClick={() => schedPatch((s) => ({ tool: s.tool === "item" ? null : "item" }))}>2 · {st.tool === "item" ? "Drag around each item in scope…" : "Box items in our scope"}</button>
                   <span style={{ opacity: 0.65, fontSize: 12 }}>Green = in scope · amber = conditional (only somewhere) · not boxed = by others</span>
                 </div>
                 {st.entries.map((e, ei) => (
@@ -12913,7 +12972,18 @@ export default function TakeoffCanvas() {
                       <b>Wall type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || "(no text — the picture is sent)"}</span></b>
                       <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.filter((_, k) => k !== ei), active: -1 })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
                     </div>
-                    {e.items.length === 0 && <div style={{ fontSize: 12, opacity: 0.65 }}>No items boxed yet — box each line that's ours (studs, board, insulation…).</div>}
+                    {ei === st.active && e.text && (() => {
+                      const lines = e.text.split("\n").map((l) => l.trim()).filter((l) => l.length > 2);
+                      const has = new Set(e.items.map((it) => it.text.trim()));
+                      return lines.length > 1 && <div onClick={(ev) => ev.stopPropagation()} style={{ display: "flex", flexWrap: "wrap", gap: 4, margin: "4px 0" }}>
+                        <span style={{ fontSize: 11.5, opacity: 0.65, width: "100%" }}>Tick the lines that are ours (or box them on the drawing):</span>
+                        {lines.map((l, li) => { const on = has.has(l); return (
+                          <button key={li} type="button" onClick={() => schedPatch((s) => ({ entries: s.entries.map((x, k) => (k !== ei ? x : on ? { ...x, items: x.items.filter((it) => it.text.trim() !== l) } : { ...x, items: [...x.items, { id: `i${Date.now().toString(36)}${li}`, rect: null, text: l, conditional: CONDITIONAL_RE.test(l) }] })) }))}
+                            style={{ padding: "2px 7px", fontSize: 12, border: `1px solid ${on ? "#059669" : "var(--ink-faint)"}`, background: on ? "#ecfdf5" : "var(--paper-bright)", cursor: "pointer", textAlign: "left", maxWidth: "100%" }}>{on ? "✓ " : ""}{l.length > 70 ? l.slice(0, 70) + "…" : l}</button>
+                        ); })}
+                      </div>;
+                    })()}
+                    {e.items.length === 0 && <div style={{ fontSize: 12, opacity: 0.65 }}>No items yet — tick or box each line that's ours (studs, board, insulation…).</div>}
                     {e.items.map((it, ii) => (
                       <div key={it.id} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 3 }}>
                         <span style={{ width: 8, height: 8, background: it.conditional ? "#f59e0b" : "#10b981", flexShrink: 0 }} />

@@ -47,3 +47,19 @@ test("tags without a bubble: same lettering, wall-tag families only", async () =
   const marks = tagMarksByStyle(spans as any, spans[0] as any, ["B10", "E1"]);
   assert.deepEqual(marks.map((m) => m.tag), ["P2", "P4", "B10"]);
 });
+
+test("a whole schedule splits into one box per wall type (rows, and a grid of cards)", async () => {
+  const { splitSchedule } = await import("../src/lib/wallTeach.ts");
+  const sp = (str: string, x: number, y: number) => ({ str, x0: x, y0: y, x1: x + 20, y1: y + 10 });
+  // rows: tags down the left, descriptions beside them
+  const rows = [sp("W1", 10, 10), sp("92mm studs", 60, 10), sp("5/8 Type X", 60, 25), sp("W2", 10, 60), sp("152mm studs", 60, 60), sp("W3", 10, 110), sp("see W2", 60, 110)];
+  const a = splitSchedule(rows as any, [0, 0, 300, 160]);
+  assert.deepEqual(a.map((e) => e.tag), ["W1", "W2", "W3"]);
+  assert.deepEqual(a[0].rect, [0, 0, 300, 54]);
+  // grid: two columns of cards
+  const grid = [sp("P1", 10, 10), sp("P2", 160, 10), sp("P3", 10, 110), sp("P4", 160, 110)];
+  const b = splitSchedule(grid as any, [0, 0, 320, 220]);
+  assert.deepEqual(b.map((e) => e.tag).sort(), ["P1", "P2", "P3", "P4"]);
+  const p4 = b.find((e) => e.tag === "P4")!.rect;
+  assert.ok(p4[0] >= 150 && p4[1] >= 100);
+});

@@ -660,3 +660,9 @@
 .vg-more-list button span { flex:1; text-align:left; }
 .vg-more-list kbd { font-size:10.5px; opacity:.6; }
 .vg-more-list hr { border:none; border-top:1px solid var(--ink-faint); margin:4px 0; width:100%; }
+.vg-ai { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; padding:0 8px; min-height:var(--ctl-m); }
+.vg-ai-dot { width:8px; height:8px; border-radius:50%; background:#9ca3af; flex-shrink:0; }
+.vg-ai-ready .vg-ai-dot { background:#10b981; box-shadow:0 0 0 3px rgba(16,185,129,.18); }
+.vg-ai-starting .vg-ai-dot { background:#f59e0b; animation: vg-ai-pulse 1.2s ease-in-out infinite; }
+.vg-ai-offline .vg-ai-dot { background:#ef4444; }
+@keyframes vg-ai-pulse { 50% { opacity:.35; } }

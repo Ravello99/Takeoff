@@ -450,6 +450,44 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
         raise ApiError(502, f"Couldn't reach the AI server ({reason}). " + ("Check the endpoint ID and your RunPod API key." if serverless else "Is the Pod running?"))
 
 
+# Keep-warm: the app pings while someone is working so a RunPod Serverless
+# worker stays up (with the endpoint's Idle Timeout ≥ the ping interval). One
+# ping at a time for everyone; a ping that is still waiting out a cold start
+# reports "starting".
+AI_WARM = {"state": "unknown", "at": 0.0, "busy": False, "error": "", "ms": 0}
+AI_WARM_LOCK = threading.Lock()
+AI_WARM_FRESH = 40   # seconds: a ready ping this recent answers for everyone
+
+
+def ai_warm(cfg: dict) -> dict:
+    with AI_WARM_LOCK:
+        now = time.time()
+        if AI_WARM["busy"] or (AI_WARM["state"] == "ready" and now - AI_WARM["at"] < AI_WARM_FRESH):
+            return {k: AI_WARM[k] for k in ("state", "at", "error", "ms")} | {"starting": AI_WARM["busy"]}
+        AI_WARM["busy"] = True
+        if AI_WARM["state"] != "ready":
+            AI_WARM["state"] = "starting"
+
+    def run():
+        t0 = time.time()
+        try:
+            if is_serverless(cfg):
+                model = cfg.get("ai_model") or ai_model(cfg)
+                ai_request(cfg, "/chat/completions", {"model": model, "max_tokens": 1, "temperature": 0,
+                                                      "chat_template_kwargs": {"enable_thinking": False},
+                                                      "messages": [{"role": "user", "content": "ok"}]}, timeout=900)
+            else:
+                ai_request(cfg, "/models", timeout=30)
+            state, err = "ready", ""
+        except Exception as e:  # noqa: BLE001 — report, never raise from the pinger
+            state, err = "offline", str(getattr(e, "message", e))[:200]
+        with AI_WARM_LOCK:
+            AI_WARM.update(state=state, at=time.time(), busy=False, error=err, ms=int((time.time() - t0) * 1000))
+
+    threading.Thread(target=run, daemon=True).start()
+    return {k: AI_WARM[k] for k in ("state", "at", "error", "ms")} | {"starting": True}
+
+
 def ai_model(cfg: dict) -> str:
     if cfg.get("ai_model"):
         return cfg["ai_model"]
@@ -950,6 +988,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "models": [m_["id"] for m_ in models]})
         if p == ["ai", "read-schedule"] and m == "POST":
             return self.ai_read_schedule(c, me)
+        if p == ["ai", "warm"] and m in ("POST", "GET"):
+            cfg = get_settings(c)
+            if not ai_ready(cfg):
+                return self.send_json(200, {"state": "off"})
+            if m == "GET":
+                return self.send_json(200, {k: AI_WARM[k] for k in ("state", "at", "error", "ms")} | {"starting": AI_WARM["busy"]})
+            return self.send_json(200, ai_warm(cfg))
         if p == ["ai", "build-assembly"] and m == "POST":
             return self.ai_build_assembly(c, me)
         if p == ["ai", "index-sheets"] and m == "POST":
