@@ -885,7 +885,8 @@ export default function TakeoffCanvas() {
   // a thin, stable-shaped wrapper so the ~48 call sites below stay untouched.
   const [commitMsgState, setCommitMsgState] = useState({ text: "" });
   const commitMsg = commitMsgState.text;   // misnamed for history; just the message bar
-  const setCommitMsg = (text) => setCommitMsgState({ text });
+  // a function appends to the current message (like a state updater) — never stored as the text itself
+  const setCommitMsg = (text) => (typeof text === "function" ? setCommitMsgState((cur) => ({ text: String(text(cur?.text || "") || "") })) : setCommitMsgState({ text: text == null ? "" : text }));
   // transient means transient: every message dismisses itself after ~6s (a
   // repeat message restarts the clock — see above). Three things don't age
   // out on a timer: the stale-tab lockout (STALE_TAB_MESSAGE — sticky until
