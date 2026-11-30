@@ -351,6 +351,17 @@ class ServerTest(unittest.TestCase):
             self.assertIn("[the estimator marked this CONDITIONAL]", seen["body"]["messages"][0]["content"])
             self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
             seen.pop("reply")
+            # the project chat: reply + validated proposals (unknown types and empty updates dropped)
+            seen["reply"] = json.dumps({"reply": "Here's W9.", "actions": [
+                {"type": "create_assembly", "tag": "W9", "measure": "wall", "base": "W1", "height_ft": 12, "board_layers": 2, "evil": 1},
+                {"type": "update_assembly", "tag": "W2", "set": {"nope": 1}}, {"type": "format_disk", "tag": "x"},
+                {"type": "add_variable", "tag": "W2", "label": "MR", "kind": "swap", "replaces": "Type X", "with": "Type X MR", "share_pct": 25}]})
+            s, out, _ = admin.req("POST", "/api/ai/chat", {"messages": [{"role": "user", "content": "make a 2-layer W9 at 12'"}], "context": {"assemblies": [{"tag": "W2"}]}})
+            self.assertEqual((s, out["reply"], [a["type"] for a in out["actions"]]), (200, "Here's W9.", ["create_assembly", "add_variable"]))
+            self.assertNotIn("evil", out["actions"][0])
+            self.assertEqual(seen["body"]["messages"][0]["role"], "system")
+            self.assertEqual(admin.req("POST", "/api/ai/chat", {"messages": []})[0], 400)
+            seen.pop("reply")
             # corrections recorded against the result
             self.assertEqual(admin.req("POST", "/api/ai/feedback", {"log_id": out["log_id"], "final": [{"tag": "1A", "stud_gauge": "25ga"}]})[0], 200)
             # a bad answer is reported and still logged
@@ -359,7 +370,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, bad["walls"]), (200, []))
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
-            self.assertEqual((log["total"], log["reviewed"]), (3, 1))  # (before the text read below; incl. the build-assembly call)
+            self.assertEqual((log["total"], log["reviewed"]), (4, 1))  # (before the text read below; incl. build-assembly and chat)
             # the schedule as text (found in the project's drawings): sent as plain text
             seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1\n· 16mm GYPSUM WALL BOARD", "source": "A002 p3"})

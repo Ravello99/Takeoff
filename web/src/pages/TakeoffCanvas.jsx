@@ -231,6 +231,8 @@ import { findOpenings } from "../lib/doorOpenings";
 import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
+import AiChat from "../components/vanguard/AiChat.jsx";
+import { applyChatAction, chatContext } from "../lib/chatActions.js";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
 import { legendSamples, matchWallStyles } from "../lib/legendStyles";
@@ -426,6 +428,7 @@ export default function TakeoffCanvas() {
   const [aiEnabled, setAiEnabled] = useState(false);
   const schedCacheRef = useRef(new Map());   // sheet key → { label, score, text, heading } — a page is searched once per session
   const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Assemblies page
+  const [aiChatOpen, setAiChatOpen] = useState(false);     // Ask AI — the project chat
   const [ceilGrid, setCeilGrid] = useState(null);       // AI tools → Ceiling grid: { key, upp, rooms: [{ id, label, tag, tile, polyFt, polyPx, theta, mode, detected, note, holes }], reuse, sel }
   const [wallFind, setWallFind] = useState(null);       // Find walls review: { key, walls, map: tag → condition id | "", off: Set<wall id> }
   const [focusKey, setFocusKey] = useState("");         // panel of the last click — scale/calibrate target in group mode
@@ -10823,7 +10826,7 @@ export default function TakeoffCanvas() {
         ]}
         presence={<PresenceChip bridge={store.syncBridge} />}
         onProjectAssemblies={() => setProjAsmOpen((v) => !v)} projectAssembliesOpen={projAsmOpen}
-        aiStatus={aiStatus}
+        aiStatus={aiStatus} onAiChat={aiEnabled ? () => setAiChatOpen((v) => !v) : null} aiChatOpen={aiChatOpen}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
           {!conditions.length && <option value="">No assemblies</option>}
@@ -13825,6 +13828,29 @@ export default function TakeoffCanvas() {
         </div>
       )}
 
+      {aiChatOpen && aiEnabled && (
+        <AiChat
+          storeKey={`vt_ai_chat:${store?.projectId || projectName || "local"}`}
+          status={aiStatus}
+          context={() => chatContext({ projectName, sheet: currentSheetLabel(), conditions: agentStateRef.current.conditions || conditions, totals: conditionTotals(conditions, shapes), usedIds: usedCondIds, templates })}
+          onApply={(a) => {
+            if (a.type === "delete_assembly") {
+              const c = (agentStateRef.current.conditions || conditions).find((x) => (x.finish_tag || "").trim().toUpperCase() === a.tag.trim().toUpperCase());
+              if (!c) return { error: `There's no ${a.tag} in this project.` };
+              deleteCondition(c.id);
+              return {};
+            }
+            const cur = agentStateRef.current.conditions || conditions;
+            const r = applyChatAction(cur, a, { templates, uid, now: nowIso, instantiate: instantiateTemplate });
+            if (r.error) return r;
+            agentStateRef.current = { ...agentStateRef.current, conditions: r.conditions };
+            setConditions(r.conditions);
+            if (r.created) setCommitMsg(`Added ${r.created.finish_tag} — it's on the Assemblies page.`);
+            return {};
+          }}
+          onClose={() => setAiChatOpen(false)}
+        />
+      )}
       {projAsmOpen && !showReport && (
         <ProjectAssemblies
           conditions={conditions} shapes={shapes} usedCondIds={usedCondIds} templates={templates}

@@ -80,6 +80,26 @@ Return ONLY one JSON object, no prose:
                 "kind": "swap" (a material is replaced there) | "add" (something extra there) | "note",
                 "replaces": "the base material it replaces, e.g. 5/8\" Type X", "with": "what goes there instead / extra, e.g. 5/8\" Type X moisture resistant"}]}
 Use "" or null when not stated. Do not invent items."""
+CHAT_PROMPT = """You are the assistant inside Vanguard Takeoff, a drywall & ceilings takeoff app used by estimators at
+Vanguard Drywall & Acoustics. You can answer questions about this project's takeoff and PROPOSE changes to its
+assemblies. Changes are only proposals: the estimator sees each one and applies it. Be brief and concrete.
+Reply with ONLY one JSON object, no prose outside it:
+{"reply": "what you say to the estimator (plain text, short)",
+ "actions": [ ...zero or more of: ...
+   {"type": "create_assembly", "tag": "W9", "measure": "wall"|"area"|"line"|"count", "base": "an existing or pre-made tag to start from, or \"\"",
+    "description": "...", "category": "...", ...any fields below},
+   {"type": "update_assembly", "tag": "W2", "set": {...fields below, and "new_tag" to rename}},
+   {"type": "add_material", "tag": "W2", "name": "Resilient channel 25ga (12' pc)", "per": 7.5, "basis": "area"|"linear"|"count"|"perimeter", "unit": "pc"},
+   {"type": "remove_material", "tag": "W2", "name": "part of the material's name"},
+   {"type": "add_variable", "tag": "W2", "label": "Washroom board", "where": "in washrooms", "kind": "swap"|"add"|"note", "replaces": "5/8\" Type X", "with": "5/8\" Type X MR", "share_pct": 0},
+   {"type": "delete_assembly", "tag": "W9"}]}
+Assembly fields: height_ft (framing height), stud_size (e.g. 3-5/8\"), stud_gauge (e.g. 20ga), stud_oc_in (12|16|19.2|24),
+board (e.g. 5/8\" Type X), board_layers (per side, 1-3), board_sides (1|2), insul_type (""|"batt"|"mineral_wool"|"sound"),
+insul_height_ft, board_to ("deck"|"ceiling"|"custom"), ceiling_height_ft, board_above_ceiling_ft, board_height_ft,
+fire_rated (true|false), waste_pct, description.
+"per" means: one unit of the material covers this many SF (area), LF (linear) or EA (count) of the assembly.
+Only use tags that exist (listed below) for update/add/remove/delete. Never invent quantities you weren't given.
+If the estimator only asks a question, answer it and return "actions": []."""
 SCHEDULE_TEXT_NOTE = """
 The schedule below was extracted from the drawing's text layer: the table layout is gone, so each
 wall type usually appears as its title line, its mark on its own line, then its layers as bullet lines.
@@ -995,6 +1015,8 @@ class Handler(BaseHTTPRequestHandler):
             if m == "GET":
                 return self.send_json(200, {k: AI_WARM[k] for k in ("state", "at", "error", "ms")} | {"starting": AI_WARM["busy"]})
             return self.send_json(200, ai_warm(cfg))
+        if p == ["ai", "chat"] and m == "POST":
+            return self.ai_chat(c, me)
         if p == ["ai", "build-assembly"] and m == "POST":
             return self.ai_build_assembly(c, me)
         if p == ["ai", "index-sheets"] and m == "POST":
@@ -1234,6 +1256,67 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"log_id": cur.lastrowid, "model": model, "ms": ms, "walls": [], "raw": text[:2000],
                                         "error": "The AI answered, but not with a list of wall types. Try a tighter crop of just the schedule."})
         return self.send_json(200, {"log_id": cur.lastrowid, "model": model, "ms": ms, "walls": walls})
+
+    CHAT_ACTIONS = {"create_assembly", "update_assembly", "add_material", "remove_material", "add_variable", "delete_assembly"}
+    CHAT_FIELDS = {"height_ft", "stud_size", "stud_gauge", "stud_oc_in", "board", "board_layers", "board_sides", "insul_type", "insul_height_ft",
+                   "board_to", "ceiling_height_ft", "board_above_ceiling_ft", "board_height_ft", "fire_rated", "waste_pct", "description", "category", "new_tag"}
+
+    def ai_chat(self, c, me):
+        """The project chat: the conversation + a compact view of the project's
+        assemblies → a reply and proposed changes (applied only by the estimator)."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "AI isn't connected yet. An admin can add it on the Team page.")
+        body = self.read_json()
+        msgs = [m for m in (body.get("messages") or []) if isinstance(m, dict) and m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()][-12:]
+        if not msgs or msgs[-1]["role"] != "user":
+            raise ApiError(400, "Ask something first.")
+        ctx = body.get("context") or {}
+        ctx_text = json.dumps(ctx, separators=(",", ":"))[:24000]
+        system = CHAT_PROMPT + "\n\nTHIS PROJECT (JSON):\n" + ctx_text
+        convo = [{"role": "system", "content": system}] + [{"role": m["role"], "content": str(m["content"])[:4000]} for m in msgs]
+        model = ai_model(cfg)
+        t0 = time.time()
+        out = ai_request(cfg, "/chat/completions", {"model": model, "temperature": 0.2, "max_tokens": 1800,
+                                                   "chat_template_kwargs": {"enable_thinking": False}, "messages": convo})
+        ms = int((time.time() - t0) * 1000)
+        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
+        obj = extract_json_object(reply)
+        if not isinstance(obj, dict):
+            obj = {"reply": reply[:3000] or "I couldn't put that together — try asking another way.", "actions": []}
+        actions = []
+        for a in (obj.get("actions") or [])[:20]:
+            if not isinstance(a, dict) or a.get("type") not in self.CHAT_ACTIONS or not str(a.get("tag") or "").strip():
+                continue
+            clean = {"type": a["type"], "tag": str(a["tag"]).strip()[:40]}
+            if a["type"] == "create_assembly":
+                clean["measure"] = a.get("measure") if a.get("measure") in ("wall", "area", "line", "count") else "wall"
+                clean["base"] = str(a.get("base") or "")[:40]
+                for k in self.CHAT_FIELDS:
+                    if k in a and k != "new_tag":
+                        clean[k] = a[k]
+            elif a["type"] == "update_assembly":
+                st = a.get("set") if isinstance(a.get("set"), dict) else {}
+                clean["set"] = {k: v for k, v in st.items() if k in self.CHAT_FIELDS}
+                if not clean["set"]:
+                    continue
+            elif a["type"] == "add_material":
+                clean.update(name=str(a.get("name") or "")[:120], per=a.get("per"), basis=a.get("basis") if a.get("basis") in ("area", "linear", "count", "perimeter") else "area", unit=str(a.get("unit") or "")[:12])
+                if not clean["name"]:
+                    continue
+            elif a["type"] == "remove_material":
+                clean["name"] = str(a.get("name") or "")[:120]
+            elif a["type"] == "add_variable":
+                clean.update({k: str(a.get(k) or "")[:120] for k in ("label", "where", "replaces", "with")}, kind=a.get("kind") if a.get("kind") in ("swap", "add", "note") else "note",
+                             share_pct=a.get("share_pct") if isinstance(a.get("share_pct"), (int, float)) else 0)
+            actions.append(clean)
+        text = str(obj.get("reply") or "").strip()[:4000]
+        cur = c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                        ("chat", me["id"], None, model, reply, json.dumps({"ask": msgs[-1]["content"][:2000], "actions": actions}), ms, time.time()))
+        return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "reply": text, "actions": actions})
 
     def ai_build_assembly(self, c, me):
         """One schedule entry (picture + its text) and the items the estimator

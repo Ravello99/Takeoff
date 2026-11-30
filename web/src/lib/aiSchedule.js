@@ -62,6 +62,19 @@ const describe = (w) => {
   return parts.join(", ");
 };
 
+/** Stud / track / board material names that follow a stud size, gauge and board type. */
+export function renameWallMaterials(materials, { stud_size: size, stud_gauge: gauge, board } = {}) {
+  return (materials || []).map((m) => {
+    let name = m.name;
+    if (size && /^(Stud|Track|Deflection track|C-H stud|J-track)\b/.test(name)) {
+      name = name.replace(/(\d+(-\d+\/\d+)?"|\d+-\d+\/\d+"|\d+\s?mm)/, size.replace(/\s*C-H$/i, ""));
+      if (gauge) name = name.replace(/\b\d{2}\s?ga\b/, gauge);
+    } else if (gauge && /^(Stud|Track|Deflection track|C-H stud|J-track)\b/.test(name)) name = name.replace(/\b\d{2}\s?ga\b/, gauge);
+    if (board && /^Gypsum board/.test(name)) name = `Gypsum board ${board}, 4×12`;
+    return name === m.name ? m : { ...m, name, lib_id: undefined };
+  });
+}
+
 /** One reviewed wall type → an assembly (template) ready for the library or a project. */
 export function wallToAssembly(w) {
   const t = clone(byTag(baseFor(w)) || byTag("W1"));
@@ -74,16 +87,7 @@ export function wallToAssembly(w) {
   t.spec = { ...(t.spec || {}), description: describe(w),
     remarks: `Read by AI from the partition schedule${w.fire_rating ? ` · ${w.fire_rating}` : ""}${w.stc ? ` · STC ${w.stc}` : ""}${w.notes ? ` · ${w.notes}` : ""}` };
   // stud / track / board names follow the schedule
-  const size = w.stud_size, gauge = w.stud_gauge;
-  t.materials = t.materials.map((m) => {
-    let name = m.name;
-    if (size && /^(Stud|Track|Deflection track|C-H stud|J-track)\b/.test(name)) {
-      name = name.replace(/(\d+(-\d+\/\d+)?"|\d+-\d+\/\d+")/, size.replace(/\s*C-H$/i, ""));
-      if (gauge) name = name.replace(/\b\d{2}ga\b/, gauge);
-    }
-    if (w.board && /^Gypsum board/.test(name)) name = `Gypsum board ${w.board}, 4×12`;
-    return name === m.name ? m : { ...m, name, lib_id: undefined };
-  });
+  t.materials = renameWallMaterials(t.materials, w);
   // insulation the schedule calls for but the base doesn't have (and vice versa)
   const hasBatt = t.materials.some((m) => /batt|insulation/i.test(m.name));
   if (w.insulation && !hasBatt) t.materials.push({ name: `Acoustic batt insulation ${w.insulation}`, per: 1, basis: "area", unit: "SF", note: "fills one face of wall", labor_unit: "SF", labor_sides: 1 });
