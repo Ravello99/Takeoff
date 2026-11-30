@@ -3689,6 +3689,7 @@ export default function TakeoffCanvas() {
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
+    if (doorFind && tool === "select" && doorPointerDown(p, e)) return;
     if (wallSetup && tool === "select" && setupPointerDown(p, e)) return;
     if (wallGuide && tool === "select" && guideHit(p)) return;
     if (wallFind && tool === "select" && wallFindHit(p, e)) return;
@@ -5246,6 +5247,89 @@ export default function TakeoffCanvas() {
     setWallGuide(null);
     openWallSetup(tp, res, wm);
   }
+  // ── AI tools → Find doors ──────────────────────────────────────────────────
+  // Box one door as it's drawn in THIS plan set (leaf and swing). Every copy on
+  // the sheet is found — turned or mirrored — by the symbol engine, and lands
+  // in the usual match review before anything is counted. The door's width is
+  // read from its leaf, so each size can count under its own assembly
+  // ("DR 3'-0\"", "DR 6'-0\" PR"), or everything under one (DF — door frames).
+  const [doorFind, setDoorFind] = useState(null);     // { key, boxing, perSize, condId, done: [{ tag, n }] }
+  const doorFindRef = useRef(null);
+  doorFindRef.current = doorFind;
+  function startFindDoors() {
+    const tp = focusPanel;
+    if (!tp || !tp.img.w) { setCommitMsg("Open a sheet first."); return; }
+    if (!uppFor(tp.key)) { setCommitMsg(`Set the scale for ${labelFor(tp)} first — door sizes are read in feet.`); return; }
+    const segs = vectorSegsRef.current.get(tp.key);
+    if (!segs || segs.length < 100) { setCommitMsg("This sheet has no CAD linework (likely a scan) — Find doors reads drawn lines."); return; }
+    setWallGuide(null); setWallSetup(null); setWallFind(null); setCeilGrid(null);
+    const df = conditions.find((c) => (c.finish_tag || "").toUpperCase() === "DF") || conditions.find((c) => c.measure === "count" && /door/i.test(`${c.category || ""} ${c.spec?.description || ""}`));
+    setTool("select");
+    setDoorFind({ key: tp.key, boxing: true, perSize: true, condId: df?.id || "", done: [] });
+    setCommitMsg("Find doors: drag a box around one door — the leaf and its swing.");
+  }
+  // the door in the box: its leaf (the longest straight line) gives the width; two leaves = a pair
+  function doorSize(key, r) {
+    const segs = vectorSegsRef.current.get(key), meta = segMetaRef.current.get(key);
+    const upp = uppFor(key) || 0;
+    const lens = [];
+    for (let i = 0; i + 3 < segs.length; i += 4) {
+      const x1 = segs[i], y1 = segs[i + 1], x2 = segs[i + 2], y2 = segs[i + 3];
+      if (Math.min(x1, x2) < r[0] || Math.max(x1, x2) > r[2] || Math.min(y1, y2) < r[1] || Math.max(y1, y2) > r[3]) continue;
+      if (meta && meta[i >> 2] & 1) continue;                      // arc pieces aren't the leaf
+      lens.push(Math.hypot(x2 - x1, y2 - y1) * upp);
+    }
+    lens.sort((a, b) => b - a);
+    const leaf = lens[0] || 0;
+    if (leaf < 1.2 || leaf > 5) return null;
+    const leaves = lens.filter((l) => l >= leaf * 0.85 && l <= leaf * 1.02).length;
+    const inch = Math.round((leaf * 12) / 2) * 2;                  // to 2"
+    const pair = leaves >= 2 && lens[1] >= leaf * 0.85;
+    return { widthIn: pair ? inch * 2 : inch, pair };
+  }
+  function doorCondFor(size) {
+    const st = doorFindRef.current;
+    if (!st.perSize || !size) {
+      let c = conditions.find((x) => x.id === st.condId);
+      if (!c) {
+        const tpl = DRYWALL_DEFAULTS.find((x) => x.finish_tag === "DF");
+        const { finish_tag: _t, ...rest } = tpl || {};
+        c = mintCondition("DF", tpl ? rest : { measure: "count", category: "Doors & panels" });
+        setDoorFind((x) => x && { ...x, condId: c.id });
+      }
+      return c;
+    }
+    const ft = Math.floor(size.widthIn / 12), inch = size.widthIn % 12;
+    const tag = `DR ${ft}'-${inch}"${size.pair ? " PR" : ""}`;
+    let c = conditions.find((x) => (x.finish_tag || "").toUpperCase() === tag.toUpperCase());
+    if (!c) {
+      const tpl = DRYWALL_DEFAULTS.find((x) => x.finish_tag === "DF");
+      const { finish_tag: _t, spec: _s, ...rest } = tpl || {};
+      c = mintCondition(tag, { ...(tpl ? rest : { measure: "count", category: "Doors & panels" }), spec: { description: `${size.pair ? "Pair of doors" : "Door"} ${ft}'-${inch}" wide — frame${size.pair ? "s" : ""} and opening`, remarks: "Found with Find doors" } });
+    }
+    return c;
+  }
+  async function doorBoxed(key, r) {
+    const tp = panelByKey(key);
+    if (!tp) return;
+    const size = doorSize(key, r);
+    const cond = doorCondFor(size);
+    activateCondition(cond.id, { reassign: false });
+    setDoorFind((x) => x && { ...x, boxing: false, last: { tag: cond.finish_tag, size } });
+    await runSymbolSweep([r[0] + tp.xOffset, r[1]], [r[2] + tp.xOffset, r[3]]);
+    setCommitMsg(`${size ? `${size.pair ? "Pair" : "Door"} ${Math.floor(size.widthIn / 12)}'-${size.widthIn % 12}" — ` : ""}check the matches, then Commit. They count under ${cond.finish_tag}.`);
+  }
+  function doorPointerDown(p, e) {
+    const st = doorFindRef.current;
+    if (!st?.boxing) return false;
+    const tp = panelAt(p[0]);
+    if (!tp || p[0] < tp.xOffset || p[0] > tp.xOffset + tp.img.w) return false;
+    setupBoxRef.current = { key: tp.key, door: true, x0: p[0] - tp.xOffset, y0: p[1], x1: p[0] - tp.xOffset, y1: p[1] };
+    setSetupBox(setupBoxRef.current);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* fine */ }
+    return true;
+  }
+
   // ── Find walls: a minute of setup (lib/wallTeach) ─────────────────────────
   // Before the walk-through the estimator can show the finder what matters on
   // this drawing — all optional, each one a click or a box:
@@ -5359,6 +5443,11 @@ export default function TakeoffCanvas() {
     if (!b) return false;
     setupBoxRef.current = null; setSetupBox(null);
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
+    if (b.door) {
+      const r = normRect([b.x0, b.y0, b.x1, b.y1]);
+      if (r[2] - r[0] > 6 / tfRef.current.scale && r[3] - r[1] > 6 / tfRef.current.scale) doorBoxed(b.key, r);
+      return true;
+    }
     const s = wallSetupRef.current;
     if (!s) return true;
     const r = normRect([b.x0, b.y0, b.x1, b.y1]);
@@ -10610,7 +10699,7 @@ export default function TakeoffCanvas() {
           <button type="button" onClick={addCondition} title="Add assembly" aria-label="Add assembly"><Icon name="plus" size={14} /></button>
           {!simple && <button type="button" onClick={() => setWorkspaceDetailsOpen((v) => !v)} aria-expanded={workspaceDetailsOpen} disabled={!aCond}>Properties</button>}</>}
         history={<><button type="button" onClick={() => poly.length ? dropLastPoint() : undoShapeCommand()} title="Undo (⌘Z)" aria-label="Undo"><Icon name="undo" size={16} /></button><button type="button" onClick={redoShapeCommand} title="Redo (⇧⌘Z)" aria-label="Redo"><span style={{ display: "flex", transform: "scaleX(-1)" }}><Icon name="undo" size={16} /></span></button></>}
-        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
+        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!doorFind} onClick={() => (doorFind ? setDoorFind(null) : startFindDoors())} title="Find doors — box one door; every copy is found and counted"><Icon name="door" size={15} />Find doors</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
         action={finishOk && <button type="button" onClick={finishShape}>Finish ({poly.length})</button>}
         scaleMenu={<><button type="button" onClick={() => setUnits((u) => u === "metric" ? "imperial" : "metric")} title="Switch display units">{units === "metric" ? "m" : "ft"}</button><ToolMenu title={scaleTitle} onOpenChange={onScaleMenuDepth} face={<span data-tour="scale">{scaleFace}</span>} faceStyle={{ fontFamily: "var(--f-mono)", fontSize: 11.5, ...scaleFaceStyle }} menuStyle={{ minWidth: 250 }} items={scaleItems} /></>}
       />}
@@ -11063,6 +11152,7 @@ export default function TakeoffCanvas() {
            <span className="vg-rail-group">AI tools</span>
            {simpleTile("readschedule", "spark", "Read schedule", "Read schedule — finds the wall schedule in this project's drawings; the AI turns it into this project's assemblies", null, () => openReadSchedule(), { armed: schedOpen })}
            {simpleTile("findwalls", "surface", "Find walls", "Find walls — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
+           {simpleTile("finddoors", "door", "Find doors", "Find doors — box one door as this plan set draws it; every copy is found and counted, by size", null, () => { if (doorFind) setDoorFind(null); else startFindDoors(); }, { armed: !!doorFind })}
            {simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
            <span className="vg-rail-group">Adjust</span>
            {simpleTile("deduct", "deduct", "Cut out", "Cut out — remove an opening from an area", "D", null, { tint: "var(--c-danger)" })}
@@ -12015,6 +12105,9 @@ export default function TakeoffCanvas() {
                       );
                     })()}
                     {/* Find walls setup — the AI boxes and the box being dragged, on whichever sheet they're on */}
+                    {doorFind && setupBox?.door && setupBox.key === p.key && (
+                      <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="rgba(79,70,229,0.08)" stroke="#4f46e5" strokeWidth={2 / tf.scale} strokeDasharray={`${6 / tf.scale} ${4 / tf.scale}`} pointerEvents="none" />
+                    )}
                     {wallSetup && (wallSetup.aiBoxes.some((b) => (b.key || wallSetup.key) === p.key) || setupBox?.key === p.key) && (() => {
                       const s = wallSetup, z = tf.scale;
                       const R = (r, col, label, k) => <g key={k}><rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill={col} fillOpacity={0.06} stroke={col} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />{label && <text x={r[0] + 4 / z} y={r[1] - 4 / z} fontSize={12 / z} fontWeight={700} fill={col}>{label}</text>}</g>;
@@ -12689,6 +12782,35 @@ export default function TakeoffCanvas() {
           );
         })()}
         {schedOpen && <ScheduleReader presetImage={schedPreset?.image} presetHint={schedPreset?.hint} findSchedule={schedPreset ? null : findProjectSchedule} renderSheet={renderSheetImage} visibleArea={visibleSheetArea} currentSheet={currentSheetLabel()} onClose={() => { setSchedOpen(false); setSchedPreset(null); }} onAdd={(list) => { addScheduleAssemblies(list); setSchedPreset(null); }} />}
+        {/* Find doors — the prompt card (the match review is the Symbol tool's own) */}
+        {doorFind && !sweep && (() => {
+          const st = doorFind;
+          const doorConds = conditions.filter((c) => c.measure === "count");
+          const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 });
+          const counted = shapes.filter((sh) => sh.origin?.method === "symbol_sweep" && condById[sh.condition_id] && (/^DR /.test(condById[sh.condition_id].finish_tag || "") || sh.condition_id === st.condId));
+          const byTag = {};
+          for (const sh of counted) { const t = condById[sh.condition_id].finish_tag; byTag[t] = (byTag[t] || 0) + 1; }
+          return (
+            <div data-door-find style={{ position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(640px, calc(100% - 32px))", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                <b style={{ fontSize: 15 }}>Find doors</b>
+                <button type="button" onClick={() => setDoorFind(null)} title="Close" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
+              </div>
+              <p style={{ margin: "6px 0 8px" }}>{st.boxing ? "Drag a box around one door on the plan — its leaf and swing, as this architect draws it. Every copy (turned or mirrored) is found." : "Box another door type (double doors, a different size…) or close when you're done."}</p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" style={btn(st.boxing)} onClick={() => setDoorFind((x) => x && { ...x, boxing: !x.boxing })}>{st.boxing ? "Boxing a door…" : "Box a door"}</button>
+                <label style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
+                  <input type="checkbox" checked={st.perSize} onChange={(e) => setDoorFind((x) => x && { ...x, perSize: e.target.checked })} />Count each size separately
+                </label>
+                {!st.perSize && <select aria-label="Count doors under" value={st.condId} onChange={(e) => setDoorFind((x) => x && { ...x, condId: e.target.value })} style={{ padding: "5px 6px", fontSize: 12.5 }}>
+                  <option value="">DF — door frames (new)</option>
+                  {doorConds.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}
+                </select>}
+              </div>
+              {Object.keys(byTag).length > 0 && <div style={{ marginTop: 8, fontSize: 12.5 }}>Counted: {Object.entries(byTag).map(([t, n]) => <b key={t} style={{ marginRight: 10 }}>{t} × {n}</b>)}</div>}
+            </div>
+          );
+        })()}
         {/* Find walls setup — the checklist card */}
         {wallSetup && (() => {
           const s = wallSetup;
