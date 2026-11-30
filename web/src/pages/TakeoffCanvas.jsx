@@ -227,6 +227,7 @@ import { scoreRun, isWallModel, featureIndexMap, DROP_BELOW, DOUBT_BELOW } from 
 import { planJob, detectGrid, detectGridRaster, roomAngle, tileSizeFromText, bestTurn, fromGrid, fmtFtIn } from "../lib/ceilingGrid";
 import { findGridRooms } from "../lib/ceilingRooms";
 import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
+import { findOpenings } from "../lib/doorOpenings";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
@@ -3689,7 +3690,6 @@ export default function TakeoffCanvas() {
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
-    if (doorFind && tool === "select" && doorPointerDown(p, e)) return;
     if (wallSetup && tool === "select" && setupPointerDown(p, e)) return;
     if (wallGuide && tool === "select" && guideHit(p)) return;
     if (wallFind && tool === "select" && wallFindHit(p, e)) return;
@@ -5247,89 +5247,6 @@ export default function TakeoffCanvas() {
     setWallGuide(null);
     openWallSetup(tp, res, wm);
   }
-  // ── AI tools → Find doors ──────────────────────────────────────────────────
-  // Box one door as it's drawn in THIS plan set (leaf and swing). Every copy on
-  // the sheet is found — turned or mirrored — by the symbol engine, and lands
-  // in the usual match review before anything is counted. The door's width is
-  // read from its leaf, so each size can count under its own assembly
-  // ("DR 3'-0\"", "DR 6'-0\" PR"), or everything under one (DF — door frames).
-  const [doorFind, setDoorFind] = useState(null);     // { key, boxing, perSize, condId, done: [{ tag, n }] }
-  const doorFindRef = useRef(null);
-  doorFindRef.current = doorFind;
-  function startFindDoors() {
-    const tp = focusPanel;
-    if (!tp || !tp.img.w) { setCommitMsg("Open a sheet first."); return; }
-    if (!uppFor(tp.key)) { setCommitMsg(`Set the scale for ${labelFor(tp)} first — door sizes are read in feet.`); return; }
-    const segs = vectorSegsRef.current.get(tp.key);
-    if (!segs || segs.length < 100) { setCommitMsg("This sheet has no CAD linework (likely a scan) — Find doors reads drawn lines."); return; }
-    setWallGuide(null); setWallSetup(null); setWallFind(null); setCeilGrid(null);
-    const df = conditions.find((c) => (c.finish_tag || "").toUpperCase() === "DF") || conditions.find((c) => c.measure === "count" && /door/i.test(`${c.category || ""} ${c.spec?.description || ""}`));
-    setTool("select");
-    setDoorFind({ key: tp.key, boxing: true, perSize: true, condId: df?.id || "", done: [] });
-    setCommitMsg("Find doors: drag a box around one door — the leaf and its swing.");
-  }
-  // the door in the box: its leaf (the longest straight line) gives the width; two leaves = a pair
-  function doorSize(key, r) {
-    const segs = vectorSegsRef.current.get(key), meta = segMetaRef.current.get(key);
-    const upp = uppFor(key) || 0;
-    const lens = [];
-    for (let i = 0; i + 3 < segs.length; i += 4) {
-      const x1 = segs[i], y1 = segs[i + 1], x2 = segs[i + 2], y2 = segs[i + 3];
-      if (Math.min(x1, x2) < r[0] || Math.max(x1, x2) > r[2] || Math.min(y1, y2) < r[1] || Math.max(y1, y2) > r[3]) continue;
-      if (meta && meta[i >> 2] & 1) continue;                      // arc pieces aren't the leaf
-      lens.push(Math.hypot(x2 - x1, y2 - y1) * upp);
-    }
-    lens.sort((a, b) => b - a);
-    const leaf = lens[0] || 0;
-    if (leaf < 1.2 || leaf > 5) return null;
-    const leaves = lens.filter((l) => l >= leaf * 0.85 && l <= leaf * 1.02).length;
-    const inch = Math.round((leaf * 12) / 2) * 2;                  // to 2"
-    const pair = leaves >= 2 && lens[1] >= leaf * 0.85;
-    return { widthIn: pair ? inch * 2 : inch, pair };
-  }
-  function doorCondFor(size) {
-    const st = doorFindRef.current;
-    if (!st.perSize || !size) {
-      let c = conditions.find((x) => x.id === st.condId);
-      if (!c) {
-        const tpl = DRYWALL_DEFAULTS.find((x) => x.finish_tag === "DF");
-        const { finish_tag: _t, ...rest } = tpl || {};
-        c = mintCondition("DF", tpl ? rest : { measure: "count", category: "Doors & panels" });
-        setDoorFind((x) => x && { ...x, condId: c.id });
-      }
-      return c;
-    }
-    const ft = Math.floor(size.widthIn / 12), inch = size.widthIn % 12;
-    const tag = `DR ${ft}'-${inch}"${size.pair ? " PR" : ""}`;
-    let c = conditions.find((x) => (x.finish_tag || "").toUpperCase() === tag.toUpperCase());
-    if (!c) {
-      const tpl = DRYWALL_DEFAULTS.find((x) => x.finish_tag === "DF");
-      const { finish_tag: _t, spec: _s, ...rest } = tpl || {};
-      c = mintCondition(tag, { ...(tpl ? rest : { measure: "count", category: "Doors & panels" }), spec: { description: `${size.pair ? "Pair of doors" : "Door"} ${ft}'-${inch}" wide — frame${size.pair ? "s" : ""} and opening`, remarks: "Found with Find doors" } });
-    }
-    return c;
-  }
-  async function doorBoxed(key, r) {
-    const tp = panelByKey(key);
-    if (!tp) return;
-    const size = doorSize(key, r);
-    const cond = doorCondFor(size);
-    activateCondition(cond.id, { reassign: false });
-    setDoorFind((x) => x && { ...x, boxing: false, last: { tag: cond.finish_tag, size } });
-    await runSymbolSweep([r[0] + tp.xOffset, r[1]], [r[2] + tp.xOffset, r[3]]);
-    setCommitMsg(`${size ? `${size.pair ? "Pair" : "Door"} ${Math.floor(size.widthIn / 12)}'-${size.widthIn % 12}" — ` : ""}check the matches, then Commit. They count under ${cond.finish_tag}.`);
-  }
-  function doorPointerDown(p, e) {
-    const st = doorFindRef.current;
-    if (!st?.boxing) return false;
-    const tp = panelAt(p[0]);
-    if (!tp || p[0] < tp.xOffset || p[0] > tp.xOffset + tp.img.w) return false;
-    setupBoxRef.current = { key: tp.key, door: true, x0: p[0] - tp.xOffset, y0: p[1], x1: p[0] - tp.xOffset, y1: p[1] };
-    setSetupBox(setupBoxRef.current);
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* fine */ }
-    return true;
-  }
-
   // ── Find walls: a minute of setup (lib/wallTeach) ─────────────────────────
   // Before the walk-through the estimator can show the finder what matters on
   // this drawing — all optional, each one a click or a box:
@@ -5374,9 +5291,15 @@ export default function TakeoffCanvas() {
     let saved = null;
     try { saved = firm ? JSON.parse(localStorage.getItem(teachKey(firm)) || "null") : null; } catch { saved = null; }
     const layer = wallLayerOf(tp.key);
-    const s = { key: tp.key, res, wm, upp, firm, area: null, tag: null, examples: [], pending: null, existing: null, aiBoxes: [], tool: null, aiKind: "schedule",
+    const s = { key: tp.key, res, wm, upp, firm, area: null, tag: null, doorTag: null, doorH: 7, examples: [], pending: null, existing: null, aiBoxes: [], tool: null, aiKind: "schedule",
       layer: layer ? { id: layer.id, name: layer.name, use: true } : null, remembered: false };
     if (saved) {
+      if (saved.doorH) s.doorH = saved.doorH;
+      if (saved.doorTagStyle && saved.ppf) {
+        const st = saved.doorTagStyle, ppfNow = 1 / upp;
+        const marks = tagMarksByStyle(spans, { str: st.str, x0: 0, y0: 0, x1: st.w * ppfNow, y1: st.h * ppfNow });
+        if (marks.length) s.doorTag = { rect: null, mode: "text", style: st, half: [st.w * ppfNow, st.h * ppfNow], marks, fromMemory: true };
+      }
       s.examples = (saved.examples || []).map((ex) => ({ runId: null, ex }));
       s.existing = saved.existing || null;
       s.remembered = true;
@@ -5443,22 +5366,18 @@ export default function TakeoffCanvas() {
     if (!b) return false;
     setupBoxRef.current = null; setSetupBox(null);
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
-    if (b.door) {
-      const r = normRect([b.x0, b.y0, b.x1, b.y1]);
-      if (r[2] - r[0] > 6 / tfRef.current.scale && r[3] - r[1] > 6 / tfRef.current.scale) doorBoxed(b.key, r);
-      return true;
-    }
     const s = wallSetupRef.current;
     if (!s) return true;
     const r = normRect([b.x0, b.y0, b.x1, b.y1]);
     if (r[2] - r[0] < 6 / tfRef.current.scale || r[3] - r[1] < 6 / tfRef.current.scale) return true;
     if (s.tool === "area") { setupPatch({ area: r, tool: null }); return true; }
     if (s.tool === "ai") { setupPatch((x) => ({ aiBoxes: [...x.aiBoxes, { rect: r, kind: x.aiKind, key: b.key }] })); return true; }
-    if (s.tool === "tag") {
+    if (s.tool === "tag" || s.tool === "doortag") {
+      const forDoors = s.tool === "doortag";
       const segs = vectorSegsRef.current.get(s.key), lum = segLumRef.current.get(s.key);
       const spans = await ensureTextSpans(s.key);
       const half = [(r[2] - r[0]) / 2, (r[3] - r[1]) / 2];
-      const known = conditions.filter(isWallCond).map((c) => c.finish_tag || "").filter(Boolean);
+      const known = forDoors ? [] : conditions.filter(isWallCond).map((c) => c.finish_tag || "").filter(Boolean);
       const sample = spans.find((t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3] && TAG_LIKE.test((t.str || "").trim().toUpperCase()); });
       // a drawn bubble → find every copy of it; text and a leader only → every tag in that lettering
       let res = null;
@@ -5473,8 +5392,17 @@ export default function TakeoffCanvas() {
       } else if (symbolOk) {
         try { fp = fingerprintSymbol(segs, [[r[0], r[1]], [r[2], r[3]]], lum); } catch { fp = null; }
       }
-      setupPatch({ tag: { rect: r, mode, fp, style, half, marks }, tool: null });
-      setCommitMsg(marks.length ? `Found ${marks.length} wall tags${mode === "text" ? " (read by their lettering — no bubble around them)" : ""}.` : "Couldn't read a tag there — box one tag, tight around it and its text.");
+      if (forDoors) {
+        // door marks keep to the boxed tag's own family (D-01, D-02…)
+        const pre = (t) => (t.match(/^[A-Z]+/) || [""])[0];
+        const fam = sample ? pre(sample.str.trim().toUpperCase()) : "";
+        if (fam) marks = marks.filter((m) => pre(m.tag) === fam);
+        setupPatch({ doorTag: { rect: r, mode, fp, style, half, marks }, tool: null });
+        setCommitMsg(marks.length ? `Found ${marks.length} door tags.` : "Couldn't read a door tag there — box one, tight around it and its text.");
+      } else {
+        setupPatch({ tag: { rect: r, mode, fp, style, half, marks }, tool: null });
+        setCommitMsg(marks.length ? `Found ${marks.length} wall tags${mode === "text" ? " (read by their lettering — no bubble around them)" : ""}.` : "Couldn't read a tag there — box one tag, tight around it and its text.");
+      }
       return true;
     }
     return true;
@@ -5558,6 +5486,7 @@ export default function TakeoffCanvas() {
         examples: s.examples.map((e) => e.ex), existing: s.existing,
         ...(s.tag?.fp ? { tagFp: s.tag.fp, half: s.tag.half } : {}),
         ...(s.tag?.style ? { tagStyle: s.tag.style } : {}),
+        ...(s.doorTag?.style ? { doorTagStyle: s.doorTag.style } : {}), doorH: s.doorH,
       }));
     } catch { /* storage full or off */ }
   }
@@ -5618,6 +5547,7 @@ export default function TakeoffCanvas() {
     if (!skip) saveTeaching(s);
     setWallSetup(null);
     startWallGuide(tp, { ...res, walls }, map, colors, { trained: !!s.wm?.model, n: s.wm?.model?.n || 0, decisions: s.wm?.decisions, offline: !!s.wm?.offline, dropped: 0, doubtful: 0 });
+    if (!skip && s.doorTag?.marks?.length) setWallGuide((g) => g && { ...g, doorMarks: inPlanAreaPts(s.doorTag.marks, s.area), doorH: s.doorH || 7 });
     const bits = [s.area && "plan area", s.tag?.marks?.length && `${s.tag.marks.length} tags`, byExample && `${byExample} walls typed from your examples`, existingN && `${existingN} existing left out`, useLayer && `layer ${useLayer.name}`].filter(Boolean);
     if (bits.length) setTimeout(() => setCommitMsg((m) => `${m} Using: ${bits.join(" · ")}.`), 60);
   }
@@ -5677,8 +5607,11 @@ export default function TakeoffCanvas() {
     setWallGuide(next);
     if (i >= 0 && i < g.stops.length) frameGuideStop(next, i);
   }
+  const guideAddOpeningsRef = useRef(null);
   const guideAdvance = (g) => {
     const k = nextOpenStop(g.stops.length, g.i, (s) => !!g.decided[s]);
+    // every stop answered: the door openings go in on their own (once), from the walls just added
+    if (k < 0 && g.doorMarks?.length && !g.doorsAdded) { g = { ...g, doorsAdded: true }; setTimeout(() => guideAddOpeningsRef.current?.(), 150); }
     guideGo(g, k < 0 ? g.stops.length : k);   // stops.length = the summary
   };
   function guideTrain(g, stopIdxs, assigned) {
@@ -5747,6 +5680,37 @@ export default function TakeoffCanvas() {
   function guideToggleRun(id) {
     setWallGuide((g) => { if (!g) return g; const out = new Set(g.out); if (out.has(id)) out.delete(id); else out.add(id); return { ...g, out }; });
   }
+  const inPlanAreaPts = (marks, area) => { if (!area) return marks; const r = normRect(area); return marks.filter((m) => m.x >= r[0] && m.x <= r[2] && m.y >= r[1] && m.y <= r[3]); };
+  // door openings: each door tag → the gap between the wall takeoffs beside it;
+  // the opening takes their wall type (header, board above, track) — studs below
+  // the header come out and pre-cut cripples go in (lib/doorOpenings, totals)
+  function guideAddOpenings() {
+    const g = wallGuideRef.current;
+    const tp = g && panelByKey(g.key), upp = g && uppFor(g.key);
+    if (!tp || !upp || !g.doorMarks?.length) return;
+    const runs = [];
+    for (const sh of shapes) {
+      if (sh.sheet_id !== g.key || sh.measure_role !== "surface_area" || sh.opening || !(sh.verts_norm?.length >= 2)) continue;
+      const pts = sh.verts_norm.map(([x, y]) => [x * tp.img.w, y * tp.img.h]);
+      for (let k = 0; k + 1 < pts.length; k++) runs.push({ id: `${sh.id}:${k}`, condId: sh.condition_id, a: pts[k], b: pts[k + 1], heightFt: Number(sh.height_ft) || Number(condById[sh.condition_id]?.height_ft) || 0 });
+    }
+    const have = shapes.filter((sh) => sh.sheet_id === g.key && sh.opening).map((sh) => sh.opening.tag + "@" + Math.round(sh.verts_norm[0][0] * 200) + "," + Math.round(sh.verts_norm[0][1] * 200));
+    const ops = findOpenings(g.doorMarks, runs, 1 / upp).filter((o) => !have.includes(o.tag + "@" + Math.round((o.a[0] / tp.img.w) * 200) + "," + Math.round((o.a[1] / tp.img.h) * 200)));
+    if (!ops.length) { setCommitMsg(`No wall gaps found beside the ${g.doorMarks.length} door tags yet — add the walls on both sides of the doors first.`); return; }
+    const dh = g.doorH || 7;
+    const made = ops.map((o) => ({
+      sheet_id: g.key, condition_id: o.condId, measure_role: "surface_area", height_ft: o.heightFt,
+      verts_norm: [[o.a[0] / tp.img.w, o.a[1] / tp.img.h], [o.b[0] / tp.img.w, o.b[1] / tp.img.h]],
+      opening: { kind: "door", tag: o.tag, width_ft: o.widthFt, height_ft: dh },
+      computed: { perimeter_lf: o.widthFt, area_sf: +(o.widthFt * Math.max(0, o.heightFt - dh)).toFixed(2) },
+      origin: { method: "door_opening", reviewed: true },
+    }));
+    dispatchShape({ type: "add", shapes: made });
+    const byType = {};
+    for (const o of ops) { const t = condById[o.condId]?.finish_tag || "?"; byType[t] = (byType[t] || 0) + 1; }
+    setCommitMsg(`Added ${made.length} door opening${made.length === 1 ? "" : "s"} (${Object.entries(byType).map(([t, n]) => `${t} ×${n}`).join(", ")}) — walls carry over the doors, studs below the headers come out, cripples are pre-cut. ${g.doorMarks.length - made.length > 0 ? `${g.doorMarks.length - made.length} door tags had no wall gap beside them. ` : ""}⌘Z undoes.`);
+  }
+  guideAddOpeningsRef.current = guideAddOpenings;
   // click-to-fill: a wall the walk-through missed, filled along its line to the next turn
   function guideFill(p) {
     const g = wallGuideRef.current;
@@ -10699,7 +10663,7 @@ export default function TakeoffCanvas() {
           <button type="button" onClick={addCondition} title="Add assembly" aria-label="Add assembly"><Icon name="plus" size={14} /></button>
           {!simple && <button type="button" onClick={() => setWorkspaceDetailsOpen((v) => !v)} aria-expanded={workspaceDetailsOpen} disabled={!aCond}>Properties</button>}</>}
         history={<><button type="button" onClick={() => poly.length ? dropLastPoint() : undoShapeCommand()} title="Undo (⌘Z)" aria-label="Undo"><Icon name="undo" size={16} /></button><button type="button" onClick={redoShapeCommand} title="Redo (⇧⌘Z)" aria-label="Redo"><span style={{ display: "flex", transform: "scaleX(-1)" }}><Icon name="undo" size={16} /></span></button></>}
-        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!doorFind} onClick={() => (doorFind ? setDoorFind(null) : startFindDoors())} title="Find doors — box one door; every copy is found and counted"><Icon name="door" size={15} />Find doors</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
+        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
         action={finishOk && <button type="button" onClick={finishShape}>Finish ({poly.length})</button>}
         scaleMenu={<><button type="button" onClick={() => setUnits((u) => u === "metric" ? "imperial" : "metric")} title="Switch display units">{units === "metric" ? "m" : "ft"}</button><ToolMenu title={scaleTitle} onOpenChange={onScaleMenuDepth} face={<span data-tour="scale">{scaleFace}</span>} faceStyle={{ fontFamily: "var(--f-mono)", fontSize: 11.5, ...scaleFaceStyle }} menuStyle={{ minWidth: 250 }} items={scaleItems} /></>}
       />}
@@ -11152,7 +11116,6 @@ export default function TakeoffCanvas() {
            <span className="vg-rail-group">AI tools</span>
            {simpleTile("readschedule", "spark", "Read schedule", "Read schedule — finds the wall schedule in this project's drawings; the AI turns it into this project's assemblies", null, () => openReadSchedule(), { armed: schedOpen })}
            {simpleTile("findwalls", "surface", "Find walls", "Find walls — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
-           {simpleTile("finddoors", "door", "Find doors", "Find doors — box one door as this plan set draws it; every copy is found and counted, by size", null, () => { if (doorFind) setDoorFind(null); else startFindDoors(); }, { armed: !!doorFind })}
            {simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
            <span className="vg-rail-group">Adjust</span>
            {simpleTile("deduct", "deduct", "Cut out", "Cut out — remove an opening from an area", "D", null, { tint: "var(--c-danger)" })}
@@ -12099,15 +12062,14 @@ export default function TakeoffCanvas() {
                           {s.examples.filter((e) => e.runId != null).map((e) => { const w = s.res.walls.find((x) => x.id === e.runId); return w && <text key={"wsl" + e.runId} x={(w.a[0] + w.b[0]) / 2} y={(w.a[1] + w.b[1]) / 2 - 6 / z} fontSize={13 / z} fontWeight={800} fill="#1f5cff" stroke="#fff" strokeWidth={3 / z} paintOrder="stroke">{e.ex.tag}</text>; })}
                           {rectEl(s.area, "#1f5cff", "Plan area", "area")}
                           {rectEl(s.tag?.rect, "#7c3aed", "Tag", "tagr", false)}
+                          {rectEl(s.doorTag?.rect, "#d97706", "Door tag", "dtagr", false)}
+                          {(s.doorTag?.marks || []).map((m, k) => <g key={"dm" + k}><rect x={m.x - m.h * 1.5} y={m.y - m.h} width={m.h * 3} height={m.h * 2} fill="none" stroke="#d97706" strokeWidth={1.6 / z} /><text x={m.x} y={m.y - m.h - 3 / z} textAnchor="middle" fontSize={10 / z} fontWeight={700} fill="#d97706">{m.tag}</text></g>)}
                           {(s.tag?.marks || []).map((m, k) => { const R = s.tag.mode === "text" ? m.h * 1.4 : Math.max(s.tag.half[0], s.tag.half[1]); return <g key={"tm" + k}><circle cx={m.x} cy={m.y} r={R} fill="none" stroke="#7c3aed" strokeWidth={1.6 / z} /><text x={m.x} y={m.y - R - 3 / z} textAnchor="middle" fontSize={10 / z} fontWeight={700} fill="#7c3aed">{m.tag}</text></g>; })}
 
                         </g>
                       );
                     })()}
                     {/* Find walls setup — the AI boxes and the box being dragged, on whichever sheet they're on */}
-                    {doorFind && setupBox?.door && setupBox.key === p.key && (
-                      <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="rgba(79,70,229,0.08)" stroke="#4f46e5" strokeWidth={2 / tf.scale} strokeDasharray={`${6 / tf.scale} ${4 / tf.scale}`} pointerEvents="none" />
-                    )}
                     {wallSetup && (wallSetup.aiBoxes.some((b) => (b.key || wallSetup.key) === p.key) || setupBox?.key === p.key) && (() => {
                       const s = wallSetup, z = tf.scale;
                       const R = (r, col, label, k) => <g key={k}><rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill={col} fillOpacity={0.06} stroke={col} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />{label && <text x={r[0] + 4 / z} y={r[1] - 4 / z} fontSize={12 / z} fontWeight={700} fill={col}>{label}</text>}</g>;
@@ -12126,6 +12088,7 @@ export default function TakeoffCanvas() {
                       for (const [s, d] of Object.entries(g.decided)) for (const id of g.stops[s].ids) doneCol.set(id, d.none ? null : (condById[d.condId]?.color || "#1f3fc7"));
                       return (
                         <g data-wall-guide style={{ pointerEvents: "none" }}>
+                          {(g.doorMarks || []).map((m, k) => <rect key={"gdm" + k} x={m.x - m.h * 1.5} y={m.y - m.h} width={m.h * 3} height={m.h * 2} fill="none" stroke="#d97706" strokeWidth={1.4 / z} />)}
                           {g.walls.map((w) => {
                             if (cur.has(w.id)) return null;
                             const col = doneCol.get(w.id);
@@ -12782,35 +12745,6 @@ export default function TakeoffCanvas() {
           );
         })()}
         {schedOpen && <ScheduleReader presetImage={schedPreset?.image} presetHint={schedPreset?.hint} findSchedule={schedPreset ? null : findProjectSchedule} renderSheet={renderSheetImage} visibleArea={visibleSheetArea} currentSheet={currentSheetLabel()} onClose={() => { setSchedOpen(false); setSchedPreset(null); }} onAdd={(list) => { addScheduleAssemblies(list); setSchedPreset(null); }} />}
-        {/* Find doors — the prompt card (the match review is the Symbol tool's own) */}
-        {doorFind && !sweep && (() => {
-          const st = doorFind;
-          const doorConds = conditions.filter((c) => c.measure === "count");
-          const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 12.5, fontWeight: 600 });
-          const counted = shapes.filter((sh) => sh.origin?.method === "symbol_sweep" && condById[sh.condition_id] && (/^DR /.test(condById[sh.condition_id].finish_tag || "") || sh.condition_id === st.condId));
-          const byTag = {};
-          for (const sh of counted) { const t = condById[sh.condition_id].finish_tag; byTag[t] = (byTag[t] || 0) + 1; }
-          return (
-            <div data-door-find style={{ position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(640px, calc(100% - 32px))", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                <b style={{ fontSize: 15 }}>Find doors</b>
-                <button type="button" onClick={() => setDoorFind(null)} title="Close" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
-              </div>
-              <p style={{ margin: "6px 0 8px" }}>{st.boxing ? "Drag a box around one door on the plan — its leaf and swing, as this architect draws it. Every copy (turned or mirrored) is found." : "Box another door type (double doors, a different size…) or close when you're done."}</p>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                <button type="button" style={btn(st.boxing)} onClick={() => setDoorFind((x) => x && { ...x, boxing: !x.boxing })}>{st.boxing ? "Boxing a door…" : "Box a door"}</button>
-                <label style={{ display: "inline-flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
-                  <input type="checkbox" checked={st.perSize} onChange={(e) => setDoorFind((x) => x && { ...x, perSize: e.target.checked })} />Count each size separately
-                </label>
-                {!st.perSize && <select aria-label="Count doors under" value={st.condId} onChange={(e) => setDoorFind((x) => x && { ...x, condId: e.target.value })} style={{ padding: "5px 6px", fontSize: 12.5 }}>
-                  <option value="">DF — door frames (new)</option>
-                  {doorConds.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}
-                </select>}
-              </div>
-              {Object.keys(byTag).length > 0 && <div style={{ marginTop: 8, fontSize: 12.5 }}>Counted: {Object.entries(byTag).map(([t, n]) => <b key={t} style={{ marginRight: 10 }}>{t} × {n}</b>)}</div>}
-            </div>
-          );
-        })()}
         {/* Find walls setup — the checklist card */}
         {wallSetup && (() => {
           const s = wallSetup;
@@ -12841,6 +12775,13 @@ export default function TakeoffCanvas() {
                 <button type="button" style={btn(s.tool === "tag")} onClick={() => arm("tag")}>{s.tool === "tag" ? "Drag tight around one tag bubble…" : s.tag ? "Box another" : "Box a tag"}</button>
                 {s.tag?.marks?.length ? <span style={{ fontSize: 12 }}>Found <b>{s.tag.marks.length}</b> tags: {Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t, n]) => `${t} ×${n}`).join(", ")}</span>
                   : <span style={{ opacity: 0.65, fontSize: 12 }}>The app finds every copy of that symbol; the text inside each is the wall type.</span>}
+              </div>)}
+              {row("2b", "Box one door tag (D-01…)", !!s.doorTag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <button type="button" style={btn(s.tool === "doortag")} onClick={() => arm("doortag")}>{s.tool === "doortag" ? "Drag tight around one door tag…" : s.doorTag ? "Box another" : "Box a door tag"}</button>
+                <span style={{ fontSize: 12 }}>Door height</span>
+                <input type="number" min="5" max="12" step="0.25" value={s.doorH} onChange={(e) => setupPatch({ doorH: Math.max(0, parseFloat(e.target.value) || 7) })} style={{ width: 56, padding: "3px 5px", fontSize: 12.5 }} title="Top of the opening (the header sits here) — studs above it are pre-cut cripples" /><span style={{ fontSize: 12 }}>ft</span>
+                {s.doorTag?.marks?.length ? <span style={{ fontSize: 12 }}>Found <b>{s.doorTag.marks.length}</b> door tags — after the walls are in, the walls carry over each door and the studs below the header come out.</span>
+                  : <span style={{ opacity: 0.65, fontSize: 12 }}>Each door tag marks an opening in the wall beside it.</span>}
               </div>)}
               {row(3, "Click one wall of each type", s.examples.length > 0, <>
                 <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -12899,6 +12840,7 @@ export default function TakeoffCanvas() {
                 {progress}
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   {skipped.length > 0 && <button type="button" onClick={() => guideGo(g, skipped[0])} style={btn(false)}>Go back to the {skipped.length} skipped</button>}
+                  {g.doorMarks?.length > 0 && <button type="button" onClick={guideAddOpenings} style={btn(true)} title="Each door tag → the gap in the wall beside it, as that wall type over the door">Add door openings ({g.doorMarks.length} tags)</button>}
                   {g.low > 0 && <button type="button" onClick={guideAddLow} style={btn(false)} title="Lines the wall checker thought were unlikely walls (table borders, casework…)">Check {g.low} unlikely lines too</button>}
                   <button type="button" onClick={() => setWallGuide((x) => x && { ...x, fill: x.fill ? null : (picks[0]?.id || null) })} style={btn(!!g.fill)}>{g.fill ? "Filling — click walls" : "Fill a missed wall"}</button>
                   {g.fill && <select aria-label="Fill with" value={g.fill} onChange={(e) => setWallGuide((x) => x && { ...x, fill: e.target.value })} style={{ padding: "5px 6px", fontSize: 12.5 }}>{picks.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>}
@@ -12954,6 +12896,7 @@ export default function TakeoffCanvas() {
                   <button type="button" onClick={guideNotWall} style={btn(false)}>Not a wall <span style={kbd}>X</span></button>
                   <button type="button" onClick={guideSkip} style={btn(false)}>Skip <span style={kbd}>→</span></button>
                   <button type="button" onClick={guideBack} style={{ ...btn(false), fontWeight: 400 }}>← Back</button>
+                  {g.doorMarks?.length > 0 && <button type="button" onClick={guideAddOpenings} style={btn(false)} title="Add the door openings for the walls taken off so far (run again any time — doors already added are skipped)">Doors ({g.doorMarks.length})</button>}
                   <button type="button" onClick={() => setWallGuide((x) => x && { ...x, fill: x.fill ? null : (sug || picks[0]?.id || null) })} style={btn(!!g.fill)} title="Click a wall the walk-through missed — it fills along the wall to the next corner">{g.fill ? "Filling — click walls" : "Fill a missed wall"}</button>
                   {g.fill && <select aria-label="Fill with" value={g.fill} onChange={(e) => setWallGuide((x) => x && { ...x, fill: e.target.value })} style={{ padding: "5px 6px", fontSize: 12.5 }}>{picks.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>}
                   <span style={{ marginLeft: "auto", opacity: 0.6, fontSize: 12 }}>{g.fill ? "click a wall to fill it · press the button again to stop" : `${sug ? "Enter = highlighted type · " : ""}click a run to leave it out`}</span>

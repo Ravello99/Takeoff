@@ -20,6 +20,7 @@
 
 import { round2 } from "./num.js";
 import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS } from "./assembly.js";
+import { crippleOrder } from "./doorOpenings.ts";
 import { laborFor } from "./labor.js";
 import { REPORT_SCHEMA } from "./takeoffConstants.ts";
 import { csvEsc as esc } from "./csv.js";
@@ -53,7 +54,14 @@ function accumulateRole(acc, s) {
     // (ceiling wall angle, edge trim); a wall's traced length counts as LF so
     // framing (studs, track) can be priced per linear foot of wall.
     case "floor_area": acc.floor += cp.area_sf || 0; acc.perim = (acc.perim || 0) + (cp.perimeter_lf || 0); break;
-    case "surface_area": acc.wall += cp.area_sf || 0; acc.lf += cp.perimeter_lf || 0; break;
+    // Vanguard: a door opening carries its wall over the door (header only): its
+    // SF is the header's, and its length is kept apart from the wall's LF so
+    // full-height studs aren't ordered for it (lib/doorOpenings)
+    case "surface_area":
+      acc.wall += cp.area_sf || 0;
+      if (s.opening) acc.openLf = (acc.openLf || 0) + (cp.perimeter_lf || 0);
+      else acc.lf += cp.perimeter_lf || 0;
+      break;
     case "linear": acc.lf += cp.perimeter_lf || 0; acc.border += cp.area_sf || 0; break;
     case "count": acc.ea += cp.count || 1; break;
     default: break;
@@ -80,8 +88,17 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     // Vanguard: each wall run's drywall and insulation SF at their own heights
     // (drywall to 1' above the ceiling, insulation to its height — lib/assembly wallHeights)
     let wallBoard = 0, wallInsul = 0, walls = 0;
+    const openings = [];
     for (const s of cs) {
       accumulateRole(acc, s);
+      if (s.measure_role === "surface_area" && s.opening) {
+        const w = s.computed?.perimeter_lf || 0, hh = wallHeights(c, s.height_ft), dh = Number(s.opening.height_ft) || 7;
+        walls++;
+        wallBoard += w * Math.max(0, hh.board - dh);
+        wallInsul += w * Math.max(0, hh.insul - dh);
+        openings.push({ widthFt: w, wallHeightFt: hh.framing, doorHeightFt: dh });
+        continue;
+      }
       if (s.measure_role === "surface_area") {
         const runLf = s.computed?.perimeter_lf || 0, hh = wallHeights(c, s.height_ft);
         walls++;
@@ -90,12 +107,13 @@ export function conditionTotals(conditions, shapes, ctx = null) {
       }
     }
     let { floor, wall, border, lf, ea, perim } = acc;
+    let openLf = acc.openLf || 0;
     // Seams are a property of the CUT LAYOUT, not of a role — they come in
     // pre-figured per shape and are summed here, then multiplied like every
     // other quantity: N identical units are N cuttings of the same layout.
     let seam = seamByShape ? cs.reduce((n, s) => n + (seamByShape.get(s.id) || 0), 0) : 0;
     floor *= mult; wall *= mult; border *= mult; lf *= mult; ea *= mult; seam *= mult; perim *= mult;
-    wallBoard *= mult; wallInsul *= mult;
+    wallBoard *= mult; wallInsul *= mult; openLf *= mult;
     const total = floor + wall + border;
     const boardTotal = walls ? floor + border + wallBoard : total;
     const insulTotal = walls ? wallInsul : (c.insul_type ? total : 0);
@@ -113,7 +131,9 @@ export function conditionTotals(conditions, shapes, ctx = null) {
       const { name: mName, note: mNote } = scaledText(m, c);
       const lh = lineHeight(m);
       const areaVal = lh === "board" ? boardTotal : lh === "insulation" ? insulTotal : total;
-      const basisVal = m.basis === "linear" ? lf : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : areaVal;
+      // track runs on over a door (top track, and the header's own) — studs don't
+      const lfFor = /track|deflection/i.test(m.name || "") ? lf + openLf : lf;
+      const basisVal = m.basis === "linear" ? lfFor : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : areaVal;
       let qty = per > 0 ? basisVal / per : 0;
       qty = m.round === false ? round2(qty) : Math.ceil(qty - 1e-9);
       // Vanguard: labor priced in the line's own unit (lib/labor.js)
@@ -124,6 +144,18 @@ export function conditionTotals(conditions, shapes, ctx = null) {
         ...(m.kind !== "labor" && m.unit_cost != null && Number.isFinite(Number(m.unit_cost))
           ? { unit_cost: Number(m.unit_cost), cost: round2(qty * Number(m.unit_cost)) } : {}) };
     });
+    // header cripples over the door openings, pre-cut and nested into whole studs
+    if (openings.length) {
+      const studLine = lines.find((m) => /stud/i.test(m.name || "") && m.basis === "linear");
+      const base = studLine ? studLine.name.replace(/\s*@.*$/, "") : "Stud";
+      const groups = crippleOrder(mult > 1 ? openings.flatMap((o) => Array.from({ length: mult }, () => o)) : openings, Number(c.stud_oc_in) || 16, Number(c.height_ft) || undefined);
+      for (const g of groups) {
+        const ftIn = `${Math.floor(g.lenIn / 12)}'-${g.lenIn % 12}"`;
+        materials.push({ name: `${base} — door header cripples, pre-cut ${ftIn}`, unit: studLine?.unit || "pc", per: g.perStud, basis: "count", round: true,
+          note: `${g.pieces} pieces over ${g.openings} door${g.openings === 1 ? "" : "s"} · ${g.perStud} per ${g.stockFt}' stud`, basis_qty: g.pieces, qty: g.studs,
+          ...(studLine?.unit_cost != null && Number.isFinite(Number(studLine.unit_cost)) ? { unit_cost: Number(studLine.unit_cost), cost: round2(g.studs * Number(studLine.unit_cost)) } : {}) });
+      }
+    }
     return {
       id: c.id, finish_tag: c.finish_tag, color: c.color, fill: c.fill, hatch: c.hatch,
       multiplier: mult, waste_pct: waste, shape_count: cs.length,

@@ -54,3 +54,23 @@ test("one side boarded halves the board; two layers doubles it; insulation adds 
   const ins = t.materials.find((m) => /insulation/i.test(m.name))!;
   assert.equal(ins.qty, Math.ceil(1000 / 59.7));
 });
+
+test("door openings: wall carries over (header SF, track), studs come out, cripples are pre-cut and nested", () => {
+  const door = (w: number) => ({ condition_id: "w", measure_role: "surface_area", height_ft: 10, opening: { kind: "door", tag: "D-01", height_ft: 8 }, computed: { perimeter_lf: w, area_sf: w * 2 } });
+  const c = W({ height_ft: 10, stud_oc_in: 16, materials: [
+    { name: "Stud 3-5/8\" 25ga @ 16\" o.c.", per: 1, basis: "linear", unit: "pc" },
+    { name: "Track 3-5/8\" 25ga", per: 4.75, basis: "linear", unit: "pc" },
+    { name: "Gypsum board 5/8\" Type X, 4×12", per: 21.82, basis: "area", unit: "sheet" },
+  ] });
+  const [t] = conditionTotals([c], [wallShape(100, 10), door(3), door(3), door(3)]);
+  assert.equal(t.lf, 100);                       // the openings aren't wall LF
+  assert.equal(t.wall_sf, 1000 + 18);            // + the three headers (3' × 2')
+  const q = Object.fromEntries(t.materials.map((m) => [m.name, m.qty]));
+  assert.equal(q["Stud 3-5/8\" 25ga @ 16\" o.c."], 100);
+  assert.equal(q["Track 3-5/8\" 25ga"], Math.ceil(109 / 4.75));
+  assert.equal(q["Gypsum board 5/8\" Type X, 4×12"], Math.ceil(1018 / 21.82));
+  const crip = t.materials.find((m) => /cripples/.test(m.name))!;
+  assert.match(crip.name, /pre-cut 2'-0"/);
+  assert.equal(crip.basis_qty, 9);               // 3 per 3' door at 16" o.c.
+  assert.equal(crip.qty, 2);                     // five 2' pieces per 10' stud
+});
