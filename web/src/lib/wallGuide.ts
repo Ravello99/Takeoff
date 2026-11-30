@@ -22,7 +22,16 @@ export function guideStops<W extends GuideRun>(runs: W[], cellPx: number, keyOf:
     let l = cell.byKey.get(k); if (!l) cell.byKey.set(k, (l = []));
     l.push(w);
   }
-  const order = [...cells.values()].sort((p, q) => p.r - q.r || (p.r % 2 ? q.c - p.c : p.c - q.c));
+  // the plan first: areas with real wall length, as a serpentine; then the
+  // scraps (details, legends, title-block bits) — biggest first
+  const cellLf = (cell: { byKey: Map<string, W[]> }) => { let n = 0; for (const ws of cell.byKey.values()) for (const w of ws) n += w.lengthFt; return n; };
+  const all = [...cells.values()].map((cell) => ({ ...cell, lf: cellLf(cell) }));
+  const top = Math.max(0, ...all.map((c) => c.lf));
+  const major = (c: { lf: number }) => c.lf >= Math.max(8, 0.15 * top);
+  const order = [
+    ...all.filter(major).sort((p, q) => p.r - q.r || (p.r % 2 ? q.c - p.c : p.c - q.c)),
+    ...all.filter((c) => !major(c)).sort((p, q) => q.lf - p.lf),
+  ];
   const out: GuideStop[] = [];
   for (const cell of order) {
     const groups = [...cell.byKey.entries()].map(([key, ws]) => ({ key, ws, lf: ws.reduce((n, w) => n + w.lengthFt, 0) }))
@@ -40,4 +49,27 @@ export function guideStops<W extends GuideRun>(runs: W[], cellPx: number, keyOf:
 export function nextOpenStop(n: number, i: number, decided: (k: number) => boolean): number {
   for (let s = 1; s <= n; s++) { const k = (i + s) % n; if (!decided(k)) return k; }
   return -1;
+}
+
+/** Runs already measured: a run lies along an existing wall takeoff (parallel,
+ *  within `tolPx` of it, mostly covered by it). Polylines in the same px frame. */
+export function alreadyTaken<W extends GuideRun>(runs: W[], lines: [number, number][][], tolPx: number): Set<number> {
+  const out = new Set<number>();
+  const segs: [number, number, number, number][] = [];
+  for (const l of lines) for (let i = 0; i + 1 < l.length; i++) segs.push([l[i][0], l[i][1], l[i + 1][0], l[i + 1][1]]);
+  if (!segs.length) return out;
+  for (const w of runs) {
+    const dx = w.b[0] - w.a[0], dy = w.b[1] - w.a[1], L = Math.hypot(dx, dy) || 1;
+    let covered = 0;
+    for (const [x1, y1, x2, y2] of segs) {
+      const sx = x2 - x1, sy = y2 - y1, S = Math.hypot(sx, sy) || 1;
+      if (Math.abs((dx * sy - dy * sx) / (L * S)) > 0.17) continue;                   // not parallel (≈10°)
+      const off = Math.abs(((w.a[0] - x1) * sy - (w.a[1] - y1) * sx) / S);
+      if (off > tolPx) continue;
+      const t0 = ((x1 - w.a[0]) * dx + (y1 - w.a[1]) * dy) / L, t1 = ((x2 - w.a[0]) * dx + (y2 - w.a[1]) * dy) / L;
+      covered += Math.max(0, Math.min(L, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1)));
+    }
+    if (covered >= 0.6 * L) out.add(w.id);
+  }
+  return out;
 }

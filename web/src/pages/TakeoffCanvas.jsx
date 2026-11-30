@@ -226,7 +226,7 @@ import { findWalls, FEATURE_NAMES, FEATURE_VERSION } from "../lib/findWalls";
 import { scoreRun, isWallModel, featureIndexMap, DROP_BELOW, DOUBT_BELOW } from "../lib/wallModel";
 import { planJob, detectGrid, detectGridRaster, roomAngle, tileSizeFromText, bestTurn, fromGrid, fmtFtIn } from "../lib/ceilingGrid";
 import { findGridRooms } from "../lib/ceilingRooms";
-import { guideStops, nextOpenStop } from "../lib/wallGuide";
+import { guideStops, nextOpenStop, alreadyTaken } from "../lib/wallGuide";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
 import { legendSamples, matchWallStyles } from "../lib/legendStyles";
@@ -5272,16 +5272,20 @@ export default function TakeoffCanvas() {
   }
   function startWallGuide(tp, res, map, colors, checker) {
     const upp = uppFor(tp.key);
-    const likely = res.walls.filter((w) => w.score == null || w.score >= DROP_BELOW);
-    const stops = guideStops(likely, 32 / upp, wfKey);
+    // runs already measured on this sheet aren't asked about again
+    const lines = shapes.filter((sh) => sh.sheet_id === tp.key && (sh.measure_role === "surface_area" || sh.measure_role === "linear") && sh.verts_norm?.length >= 2)
+      .map((sh) => sh.verts_norm.map(([x, y]) => [x * tp.img.w, y * tp.img.h]));
+    const taken = alreadyTaken(res.walls, lines, 0.75 / upp);
+    const likely = res.walls.filter((w) => !taken.has(w.id) && (w.score == null || w.score >= DROP_BELOW));
+    const stops = guideStops(likely, 48 / upp, wfKey);
     const tagged = {};
     for (const [k, id] of Object.entries(map)) if (id) tagged[k] = id;
     const g = { key: tp.key, walls: res.walls, byId: new Map(res.walls.map((w) => [w.id, w])), stops, i: 0, decided: {}, out: new Set(),
-      suggest: tagged, colors, map, pens: res.pens, checker, low: res.walls.length - likely.length, added: 0, lf: 0 };
+      suggest: tagged, colors, map, pens: res.pens, checker, low: res.walls.filter((w) => !taken.has(w.id) && w.score != null && w.score < DROP_BELOW).length, already: taken.size, added: 0, lf: 0 };
     setWallFind(null); setCeilGrid(null);
     setWallGuide(g);
     setTimeout(() => frameGuideStop(g, 0), 30);
-    setCommitMsg(`Find walls: ${stops.length} stop${stops.length === 1 ? "" : "s"} to check. Pick the wall type for the highlighted runs (1–9), X if they aren't walls, → to skip.`);
+    setCommitMsg(`Find walls: ${stops.length} stop${stops.length === 1 ? "" : "s"} to check${taken.size ? ` (${taken.size} runs already taken off are left out)` : ""}. Pick the wall type for the highlighted runs (1–9), X if they aren't walls, → to skip.`);
   }
   function guideGo(g, i) {
     const next = { ...g, i };
@@ -5392,7 +5396,8 @@ export default function TakeoffCanvas() {
     const g = wallGuideRef.current;
     if (!g?.low) return;
     const upp = uppFor(g.key);
-    const lowRuns = g.walls.filter((w) => w.score != null && w.score < DROP_BELOW);
+    const done = new Set(g.stops.flatMap((st) => st.ids));
+    const lowRuns = g.walls.filter((w) => !done.has(w.id) && w.score != null && w.score < DROP_BELOW);
     const extra = guideStops(lowRuns, 32 / upp, wfKey);
     const next = { ...g, stops: [...g.stops, ...extra], low: 0 };
     guideGo(next, g.stops.length);
@@ -10248,6 +10253,15 @@ export default function TakeoffCanvas() {
           { id: "theme-toggle", label: workspaceArrangement.look === "light" ? "Dark theme" : "Light theme", onSelect: () => workspacePrefs.update({ look: workspaceArrangement.look === "light" ? "graphite" : "light" }) },
           ...(simple ? [] : [{ id: "tour", label: "Guided first takeoff", onSelect: startTour }]),
         ]} />}
+        moreItems={[
+          { section: "Files" },
+          ...sheetMenuItems.filter((it) => it && typeof it === "object" && it.onSelect && !/^(pg|f)-/.test(it.id || "")),
+          { section: "Help" },
+          { id: "guide", label: "How Vanguard Takeoff works", shortcut: "?", onSelect: () => setGuideOpen(true) },
+          { id: "simple-toggle", label: simple ? "Show all tools (advanced)" : "Simple view", onSelect: () => setSimpleMode(!simple) },
+          { id: "theme-toggle", label: workspaceArrangement.look === "light" ? "Dark theme" : "Light theme", onSelect: () => workspacePrefs.update({ look: workspaceArrangement.look === "light" ? "graphite" : "light" }) },
+        ]}
+        presence={<PresenceChip bridge={store.syncBridge} />}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
           {!conditions.length && <option value="">No assemblies</option>}

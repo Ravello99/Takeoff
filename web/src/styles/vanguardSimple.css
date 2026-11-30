@@ -99,3 +99,13 @@
 .vg-progress-bar > span.is-indeterminate { animation: vg-indet 1.2s ease-in-out infinite; }
 @keyframes vg-indet { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
 .vg-progress-meta { font-size: 12.5px; color: #5E6878; margin-top: 8px; font-variant-numeric: tabular-nums; }
+
+/* Short laptop screens (≈720px tall): the whole rail — down to Cut out and
+   Set scale — fits without scrolling. */
+@media (max-height: 860px) {
+  .app-shell.vg-simple [data-tool-rail] { gap: 1px; padding-top: 2px; padding-bottom: 2px; }
+  .app-shell.vg-simple .vg-tile { min-height: 36px; padding: 2px 2px; gap: 1px; }
+  .app-shell.vg-simple .vg-tile svg { width: 16px; height: 16px; }
+  .app-shell.vg-simple .vg-tile span { font-size: 10px; }
+  .app-shell.vg-simple .vg-rail-group { margin: 2px 0 0; font-size: 8.5px; }
+}

@@ -655,3 +655,8 @@
 .vg-more-row { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
 .vg-more-row .calm-panel-tools { display:flex; flex-wrap:wrap; gap:4px; }
 .vg-more-panel button { justify-content:flex-start; }
+.vg-more-list { display:flex; flex-direction:column; }
+.vg-more-list button { width:100%; justify-content:flex-start; min-height:30px; }
+.vg-more-list button span { flex:1; text-align:left; }
+.vg-more-list kbd { font-size:10.5px; opacity:.6; }
+.vg-more-list hr { border:none; border-top:1px solid var(--ink-faint); margin:4px 0; width:100%; }

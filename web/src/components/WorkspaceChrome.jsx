@@ -7,7 +7,7 @@ import "./workspaceChrome.css";
 // this component owns only navigation, search and disclosure state.
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
   onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onFocus, onClassic,
-  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies }) {
+  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null }) {
   // One calm header in every mode: where you are, the three places you go
   // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
   // files, review, markups, layout, help — lives in More, so the row never
@@ -33,11 +33,16 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
       <div className="calm-header-actions">
         <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool, sheet or action"><Icon name="search" size={16} /><span>Search</span><kbd>{keyText("⌘K")}</kbd></button>
         <button type="button" onClick={onOpen} title="Add plans — PDF, image, or a .zip plan set (or drop them on the canvas)"><Icon name="plus" size={16} /><span>Add plans</span></button>
+        {presence}
         <button type="button" onClick={onReport} className="calm-report" data-tour="report"><Icon name="document" size={16} />Report</button>
         <div className="vg-more" ref={moreRef}>
           <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} title="Files, review, markups, layout and help">More<span className="vg-more-caret">▾</span>{!simple && (running || pending > 0) ? <span className="calm-badge">{running ? "•" : pending}</span> : null}</button>
           {moreOpen && <div className="vg-more-panel" role="dialog" aria-label="More">
-            <div className="vg-more-row">{fileMenu}{onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assemblies</button>}</div>
+            {moreItems ? <div className="vg-more-list">
+              {onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Company assemblies</button>}
+              {moreItems.map((it, k) => it === "divider" ? <hr key={k} /> : it.section ? <div key={k} className="vg-more-label">{it.section}</div>
+                : <button key={it.id || k} type="button" disabled={it.disabled} title={it.title} onClick={() => { setMoreOpen(false); it.onSelect?.(); }}>{it.icon && <Icon name={it.icon} size={15} />}<span>{it.label}</span>{it.shortcut && <kbd>{keyText(it.shortcut)}</kbd>}</button>)}
+            </div> : <div className="vg-more-row">{fileMenu}{onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assemblies</button>}</div>}
             {!simple && <>
               <div className="vg-more-label">Review &amp; markups</div>
               <div className="vg-more-row">
@@ -48,8 +53,8 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
               <div className="vg-more-label">Layout</div>
               <div className="vg-more-row">{layoutMenu}<button type="button" onClick={() => { setMoreOpen(false); onControls(); }} aria-expanded={controlsOpen}>{controlsOpen ? "Hide all controls" : "All controls"}</button><button type="button" onClick={() => { setMoreOpen(false); onClassic(); }} className="calm-classic">Classic layout</button></div>
             </>}
-            <div className="vg-more-label">Help</div>
-            <div className="vg-more-row">{helpMenu}</div>
+            {!moreItems && <><div className="vg-more-label">Help</div>
+            <div className="vg-more-row">{helpMenu}</div></>}
           </div>}
         </div>
         {onPremium && <button type="button" className="calm-premium" data-premium-trigger onClick={onPremium}>Request Premium</button>}
