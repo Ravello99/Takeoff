@@ -5876,10 +5876,17 @@ export default function TakeoffCanvas() {
   const isWallCond = (c) => !!c && (c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || ""));
   // the wall types offered as quick picks: the ones already on this takeoff first,
   // then the rest of the project's wall assemblies (hotkeys follow this order)
+  // Order: the types the plan's tags point to,
+  // the project's own assemblies already taken off as walls, then the rest.
+  // Anything taken off as a wall counts as a wall type, whatever its category.
   function guidePicks() {
+    const g = wallGuideRef.current;
+    const wallIds = new Set(shapes.filter((s) => s.measure_role === "surface_area").map((s) => s.condition_id));
     const used = new Set(shapes.map((s) => s.condition_id));
-    const walls = conditions.filter(isWallCond);
-    return [...walls.filter((c) => used.has(c.id)), ...walls.filter((c) => !used.has(c.id))];
+    const tagged = new Set(Object.values(g?.map || {}).filter(Boolean));
+    const walls = conditions.filter((c) => isWallCond(c) || wallIds.has(c.id) || tagged.has(c.id) || /stud/i.test((c.materials || []).map((m) => m.name).join(" ")));
+    const rank = (c) => (tagged.has(c.id) ? 1 : wallIds.has(c.id) ? 2 : used.has(c.id) ? 3 : 4);   // stable through the walk, so the number keys don't move
+    return walls.map((c, i) => [c, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(([c]) => c);
   }
   function frameGuideStop(g, i) {
     const st = g?.stops[i];
