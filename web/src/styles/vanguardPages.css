@@ -103,3 +103,9 @@
 .vp-ok { color: #067647; background: #ECFDF3; border: 1px solid #ABEFC6; padding: 8px 12px; border-radius: 8px; font-size: 14px; margin: 4px 0; }
 .vp-check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; margin-top: 10px; }
 .vp-error-inline { color: #B42318; }
+
+/* project cards: the whole card opens the project; rename/delete stay quiet until hover */
+.vp-card-quiet { margin-top: 10px; gap: 14px; opacity: .55; transition: opacity .15s; }
+.vp-card:hover .vp-card-quiet, .vp-card:focus-within .vp-card-quiet { opacity: 1; }
+.vp-link { border: none; background: none; padding: 0; font: inherit; font-size: 13px; color: var(--vp-navy, #0B2556); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.vp-link.vp-danger { color: #b42318; }

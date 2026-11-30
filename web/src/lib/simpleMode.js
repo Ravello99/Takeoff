@@ -7,6 +7,14 @@ import { useEffect, useState } from "react";
 const KEY = "vanguard_simple_mode";
 const EVT = "vanguard:simple-mode";
 
+// Nov 2026 revamp: everyone starts on the simple interface once more (the
+// header is now the same in both modes; "Show all tools" in More → Help
+// still turns the extra tools back on).
+const SIMPLE_RESET = "vanguard_simple_reset_v2";
+try {
+  if (typeof localStorage !== "undefined" && !localStorage.getItem(SIMPLE_RESET)) { localStorage.setItem(SIMPLE_RESET, "1"); localStorage.setItem(KEY, "on"); }
+} catch { /* storage unavailable */ }
+
 export function isSimpleMode() {
   try { return localStorage.getItem(KEY) !== "off"; } catch { return true; }
 }

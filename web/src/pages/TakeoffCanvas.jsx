@@ -226,6 +226,7 @@ import { findWalls, FEATURE_NAMES, FEATURE_VERSION } from "../lib/findWalls";
 import { scoreRun, isWallModel, featureIndexMap, DROP_BELOW, DOUBT_BELOW } from "../lib/wallModel";
 import { planJob, detectGrid, detectGridRaster, roomAngle, tileSizeFromText, bestTurn, fromGrid, fmtFtIn } from "../lib/ceilingGrid";
 import { findGridRooms } from "../lib/ceilingRooms";
+import { guideStops, nextOpenStop } from "../lib/wallGuide";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
 import { legendSamples, matchWallStyles } from "../lib/legendStyles";
@@ -3684,6 +3685,7 @@ export default function TakeoffCanvas() {
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
+    if (wallGuide && tool === "select" && guideHit(p)) return;
     if (wallFind && tool === "select" && wallFindHit(p, e)) return;
     if (tool === "select") { selectAt(p, e); return; }
     // One-Click proposal handles: a press on a corner/edge grip starts an EDIT drag
@@ -5232,15 +5234,193 @@ export default function TakeoffCanvas() {
     setWfSel(new Set());
     setWfSaved(null);
     setCeilGrid(null);
-    setWallFind(wfConsolidate({ key: tp.key, walls: res.walls, map, colors, off, auto, touched: new Set(), pens: res.pens, checker: { trained: !!wm.model, n: wm.model?.n || 0, decisions: wm.decisions, offline: !!wm.offline, dropped: auto.size, doubtful } }));
-    setCommitMsg(`Found ${res.walls.length} wall runs${auto.size ? ` — the wall checker dropped ${auto.size} likely non-walls` : ""}.${aiEnabled ? " The AI is reading the legend and notes and matching tags…" : ""} Map each tag to an assembly, click a run to drop or restore it, then Add.`);
-    // the AI joins every run: legend & notes (cached per sheet) and plan-tag → assembly matching
-    if (aiEnabled) {
-      matchTagsWithAI(tp.key, res.walls, map);
-      // legend first (it tells the vision pass what existing walls look like), then the look
-      checkScopeNotes({ key: tp.key, walls: res.walls }).finally(() => setTimeout(() => { if (wallFindRef.current?.key === tp.key) aiLookAtRuns("latest"); }, 60));
-    }
+    // guided by default: the estimator answers stop by stop; nothing is auto-picked and no AI runs
+    startWallGuide(tp, res, map, colors, { trained: !!wm.model, n: wm.model?.n || 0, decisions: wm.decisions, offline: !!wm.offline, dropped: 0, doubtful });
   }
+  // ── Find walls, guided ────────────────────────────────────────────────────
+  // The wall finder still reads every run, but nothing is picked for the
+  // estimator: the runs are cut into stops (one kind of wall in one area —
+  // lib/wallGuide), the camera frames each stop in turn, and the estimator
+  // picks the wall type with one key (1–9, Enter takes the suggestion), says
+  // "not a wall" (X), or skips (→). Each answer adds those runs as takeoffs at
+  // once (one ⌘Z each) and moves on. Click a run in the stop to leave it out.
+  // "All like this" assigns every open stop of the same kind in one go. No AI
+  // runs here; the estimator's answers train the wall checker.
+  const [wallGuide, setWallGuide] = useState(null);
+  const wallGuideRef = useRef(null);
+  wallGuideRef.current = wallGuide;
+  const isWallCond = (c) => !!c && (c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || ""));
+  // the wall types offered as quick picks: the ones already on this takeoff first,
+  // then the rest of the project's wall assemblies (hotkeys follow this order)
+  function guidePicks() {
+    const used = new Set(shapes.map((s) => s.condition_id));
+    const walls = conditions.filter(isWallCond);
+    return [...walls.filter((c) => used.has(c.id)), ...walls.filter((c) => !used.has(c.id))];
+  }
+  function frameGuideStop(g, i) {
+    const st = g?.stops[i];
+    const tp = st && panelByKey(g.key);
+    const el = containerRef.current;
+    if (!tp || !el) return;
+    const upp = uppFor(g.key) || 0.05;
+    const pad = Math.max(10 / upp, 0.25 * Math.max(st.bbox[2] - st.bbox[0], st.bbox[3] - st.bbox[1]));
+    const x0 = st.bbox[0] - pad + tp.xOffset, y0 = st.bbox[1] - pad, w = st.bbox[2] - st.bbox[0] + 2 * pad, h = st.bbox[3] - st.bbox[1] + 2 * pad;
+    const r = el.getBoundingClientRect();
+    const usableH = Math.max(200, r.height - 190);           // the question card sits along the bottom
+    const scale = clamp(Math.min((r.width - 60) / w, (usableH - 40) / h, 3));
+    setTfNow({ x: (r.width - w * scale) / 2 - x0 * scale, y: (usableH - h * scale) / 2 - y0 * scale, scale });
+  }
+  function startWallGuide(tp, res, map, colors, checker) {
+    const upp = uppFor(tp.key);
+    const likely = res.walls.filter((w) => w.score == null || w.score >= DROP_BELOW);
+    const stops = guideStops(likely, 32 / upp, wfKey);
+    const tagged = {};
+    for (const [k, id] of Object.entries(map)) if (id) tagged[k] = id;
+    const g = { key: tp.key, walls: res.walls, byId: new Map(res.walls.map((w) => [w.id, w])), stops, i: 0, decided: {}, out: new Set(),
+      suggest: tagged, colors, map, pens: res.pens, checker, low: res.walls.length - likely.length, added: 0, lf: 0 };
+    setWallFind(null); setCeilGrid(null);
+    setWallGuide(g);
+    setTimeout(() => frameGuideStop(g, 0), 30);
+    setCommitMsg(`Find walls: ${stops.length} stop${stops.length === 1 ? "" : "s"} to check. Pick the wall type for the highlighted runs (1–9), X if they aren't walls, → to skip.`);
+  }
+  function guideGo(g, i) {
+    const next = { ...g, i };
+    setWallGuide(next);
+    if (i >= 0 && i < g.stops.length) frameGuideStop(next, i);
+  }
+  const guideAdvance = (g) => {
+    const k = nextOpenStop(g.stops.length, g.i, (s) => !!g.decided[s]);
+    guideGo(g, k < 0 ? g.stops.length : k);   // stops.length = the summary
+  };
+  function guideTrain(g, stopIdxs, assigned) {
+    const rows = [];
+    for (const s of stopIdxs) for (const id of g.stops[s].ids) {
+      const w = g.byId.get(id);
+      if (!w?.features) continue;
+      const y = assigned && !g.out.has(id) ? 1 : 0;
+      rows.push({ f: w.features, y, p: w.score ?? null, tag: w.tag });
+    }
+    if (rows.length) sendWallDecisions({ project: store?.projectId || projectName || "", sheet: g.key, feature_version: FEATURE_VERSION, rows });
+  }
+  function guideAssign(condId, all = false) {
+    const g = wallGuideRef.current;
+    if (!g || g.i >= g.stops.length) return;
+    const cond = condById[condId];
+    const tp = panelByKey(g.key), upp = uppFor(g.key);
+    if (!cond || !tp || !upp) return;
+    const h = Number(cond.height_ft) || 0;
+    if (!(h > 0)) { setCommitMsg(`Set a height for ${cond.finish_tag} first (its properties in the Takeoffs panel) — wall SF = length × height.`); return; }
+    const key = g.stops[g.i].key;
+    const targets = all ? g.stops.map((s, k) => k).filter((k) => !g.decided[k] && g.stops[k].key === key) : [g.i];
+    const made = [], owner = [];
+    for (const s of targets) for (const id of g.stops[s].ids) {
+      if (g.out.has(id)) continue;
+      const w = g.byId.get(id);
+      const LF = Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) * upp;
+      made.push({
+        sheet_id: g.key, condition_id: condId, measure_role: "surface_area", height_ft: h,
+        verts_norm: [[w.a[0] / tp.img.w, w.a[1] / tp.img.h], [w.b[0] / tp.img.w, w.b[1] / tp.img.h]],
+        computed: { area_sf: +(LF * h).toFixed(2), perimeter_lf: +LF.toFixed(2) },
+        origin: { method: "find_walls_guided", reviewed: true, ...(w.tag ? { plan_tag: w.tag } : {}), thickness_in: w.thickIn },
+      });
+      owner.push(s);
+    }
+    const decided = { ...g.decided };
+    let ids = [];
+    if (made.length) {
+      const res = dispatchShape({ type: "add", shapes: made });
+      ids = res.shapes.slice(-made.length).map((s) => s.id);
+    }
+    for (const s of targets) decided[s] = { condId, shapeIds: ids.filter((_, k) => owner[k] === s) };
+    const lf = made.reduce((n, s) => n + s.computed.perimeter_lf, 0);
+    guideTrain(g, targets, true);
+    const next = { ...g, decided, suggest: { ...g.suggest, [key]: condId }, added: g.added + made.length, lf: g.lf + lf };
+    guideAdvance(next);
+    if (all && targets.length > 1) setCommitMsg(`${cond.finish_tag} added at ${targets.length} stops (${fl(lf)}) — ⌘Z undoes.`);
+  }
+  function guideNotWall() {
+    const g = wallGuideRef.current;
+    if (!g || g.i >= g.stops.length) return;
+    guideTrain(g, [g.i], false);
+    guideAdvance({ ...g, decided: { ...g.decided, [g.i]: { none: true } } });
+  }
+  function guideSkip() { const g = wallGuideRef.current; if (g && g.stops.length) guideGo(g, g.i >= g.stops.length ? 0 : (g.i + 1) % g.stops.length); }
+  function guideBack() { const g = wallGuideRef.current; if (g && g.stops.length) guideGo(g, g.i <= 0 ? g.stops.length - 1 : Math.min(g.i, g.stops.length) - 1); }
+  // take back a stop's answer (its takeoffs come off the plan)
+  function guideReopen(i) {
+    const g = wallGuideRef.current;
+    const d = g?.decided[i];
+    if (!d) return;
+    if (d.shapeIds?.length) dispatchShape({ type: "delete", ids: d.shapeIds });
+    const decided = { ...g.decided }; delete decided[i];
+    guideGo({ ...g, decided, added: g.added - (d.shapeIds?.length || 0) }, i);
+  }
+  function guideToggleRun(id) {
+    setWallGuide((g) => { if (!g) return g; const out = new Set(g.out); if (out.has(id)) out.delete(id); else out.add(id); return { ...g, out }; });
+  }
+  function guideHit(p) {
+    const g = wallGuideRef.current;
+    if (!g || g.i >= g.stops.length) return false;
+    const tp = panelByKey(g.key);
+    if (!tp || p[0] < tp.xOffset || p[0] > tp.xOffset + tp.img.w) return false;
+    const x = p[0] - tp.xOffset, y = p[1], thr = 8 / tfRef.current.scale;
+    let best = null, bd = thr;
+    for (const id of g.stops[g.i].ids) {
+      const w = g.byId.get(id);
+      const dx = w.b[0] - w.a[0], dy = w.b[1] - w.a[1], L2 = dx * dx + dy * dy || 1;
+      const u = Math.max(0, Math.min(1, ((x - w.a[0]) * dx + (y - w.a[1]) * dy) / L2));
+      const d = Math.hypot(w.a[0] + u * dx - x, w.a[1] + u * dy - y) - w.thickPx / 2;
+      if (d < bd) { bd = d; best = id; }
+    }
+    if (best == null) return false;
+    guideToggleRun(best);
+    return true;
+  }
+  // the old all-at-once review, for whoever wants it
+  function guideToReview() {
+    const g = wallGuideRef.current;
+    if (!g) return;
+    const off = new Set(g.out), map = { ...g.map };
+    for (const [k, id] of Object.entries(g.suggest)) if (k in map) map[k] = id;
+    for (const [s, d] of Object.entries(g.decided)) for (const id of g.stops[s].ids) off.add(id);   // already added or rejected
+    for (const w of g.walls) if (w.score != null && w.score < DROP_BELOW) off.add(w.id);
+    setWallGuide(null);
+    setWallFind(wfConsolidate({ key: g.key, walls: g.walls, map, colors: g.colors, off, auto: new Set(), touched: new Set(), pens: g.pens, checker: g.checker }));
+  }
+  // the low-scoring runs the guide left out, as stops of their own
+  function guideAddLow() {
+    const g = wallGuideRef.current;
+    if (!g?.low) return;
+    const upp = uppFor(g.key);
+    const lowRuns = g.walls.filter((w) => w.score != null && w.score < DROP_BELOW);
+    const extra = guideStops(lowRuns, 32 / upp, wfKey);
+    const next = { ...g, stops: [...g.stops, ...extra], low: 0 };
+    guideGo(next, g.stops.length);
+  }
+  useEffect(() => {
+    if (!wallGuide) return;
+    const onKey = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      const g = wallGuideRef.current;
+      if (!g) return;
+      const k = e.key;
+      let hit = true;
+      if (k === "Escape") setWallGuide(null);
+      else if (k === "ArrowRight" || k === "s" || k === "S") guideSkip();
+      else if (k === "ArrowLeft") guideBack();
+      else if (g.i < g.stops.length && (k === "x" || k === "X")) guideNotWall();
+      else if (g.i < g.stops.length && k === "Enter") { const sug = g.suggest[g.stops[g.i].key]; if (sug) guideAssign(sug, e.shiftKey); else hit = false; }
+      else if (g.i < g.stops.length && /^[1-9]$/.test(k)) { const c = guidePicks()[Number(k) - 1]; if (c) guideAssign(c.id, e.shiftKey); else hit = false; }
+      else if (g.i < g.stops.length && /^Digit[1-9]$/.test(e.code) && e.shiftKey) { const c = guidePicks()[Number(e.code.slice(5)) - 1]; if (c) guideAssign(c.id, true); else hit = false; }
+      else hit = false;
+      if (hit) { e.preventDefault(); e.stopImmediatePropagation(); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
   const wallFindGroups = (wf) => {
     const g = new Map();
     for (const w of wf.walls) {
@@ -5359,7 +5539,7 @@ export default function TakeoffCanvas() {
     const segsFt = segs && segs.length ? Array.from(segs, (v) => v * upp) : [];
     const toPx = (vn) => vn.map(([x, y]) => [x * tp.img.w, y * tp.img.h]);
     const toFt = (px) => px.map(([x, y]) => [x * upp, y * upp]);
-    setWallFind(null);
+    setWallFind(null); setWallGuide(null);
     setCeilBusy("Reading the ceilings…");
     try {
       const spans = await ensureTextSpans(key).catch(() => []);
@@ -9163,6 +9343,8 @@ export default function TakeoffCanvas() {
   }
 
   const condById = Object.fromEntries(conditions.map((c) => [c.id, c]));
+  // the assemblies this takeoff uses (any sheet) — the Takeoffs panel and the Assembly picker lead with these
+  const usedCondIds = useMemo(() => new Set(shapes.map((sh) => sh.condition_id)), [shapes]);
   const aCond = condById[activeCond];
   // resolve pinned ids to live conditions for the top-bar palette (a stale id
   // renders nothing — the persisted list is pruned on save/delete, this is the
@@ -10068,11 +10250,15 @@ export default function TakeoffCanvas() {
         ]} />}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
-          {!conditions.length && <option value="">No assemblies</option>}{conditions.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>
+          {!conditions.length && <option value="">No assemblies</option>}
+          {conditions.some((c) => usedCondIds.has(c.id)) ? <>
+            <optgroup label="On this takeoff">{conditions.filter((c) => usedCondIds.has(c.id) || c.id === activeCond).map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</optgroup>
+            <optgroup label="Other assemblies">{conditions.filter((c) => !usedCondIds.has(c.id) && c.id !== activeCond).map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</optgroup>
+          </> : conditions.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>
           <button type="button" onClick={addCondition} title="Add assembly" aria-label="Add assembly"><Icon name="plus" size={14} /></button>
-          <button type="button" onClick={() => setWorkspaceDetailsOpen((v) => !v)} aria-expanded={workspaceDetailsOpen} disabled={!aCond}>Properties</button></>}
+          {!simple && <button type="button" onClick={() => setWorkspaceDetailsOpen((v) => !v)} aria-expanded={workspaceDetailsOpen} disabled={!aCond}>Properties</button>}</>}
         history={<><button type="button" onClick={() => poly.length ? dropLastPoint() : undoShapeCommand()} title="Undo (⌘Z)" aria-label="Undo"><Icon name="undo" size={16} /></button><button type="button" onClick={redoShapeCommand} title="Redo (⇧⌘Z)" aria-label="Redo"><span style={{ display: "flex", transform: "scaleX(-1)" }}><Icon name="undo" size={16} /></span></button></>}
-        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind} onClick={() => (wallFind ? setWallFind(null) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button><button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
+        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide ? (setWallFind(null), setWallGuide(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
         action={finishOk && <button type="button" onClick={finishShape}>Finish ({poly.length})</button>}
         scaleMenu={<><button type="button" onClick={() => setUnits((u) => u === "metric" ? "imperial" : "metric")} title="Switch display units">{units === "metric" ? "m" : "ft"}</button><ToolMenu title={scaleTitle} onOpenChange={onScaleMenuDepth} face={<span data-tour="scale">{scaleFace}</span>} faceStyle={{ fontFamily: "var(--f-mono)", fontSize: 11.5, ...scaleFaceStyle }} menuStyle={{ minWidth: 250 }} items={scaleItems} /></>}
       />}
@@ -10161,7 +10347,7 @@ export default function TakeoffCanvas() {
             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${schedOpen ? "var(--cobalt)" : "var(--ink-faint)"}`, background: schedOpen ? "var(--cobalt)" : "transparent", color: schedOpen ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontWeight: 600, fontSize: 12.5, lineHeight: 1 }}>
             <Icon name="spark" size={15} />Read schedule
           </button>
-          <button onClick={() => (wallFind ? setWallFind(null) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"
+          <button onClick={() => (wallFind || wallGuide ? (setWallFind(null), setWallGuide(null)) : runFindWalls())} title="Find walls — walks you through the wall runs on this sheet; pick the wall type for each area"
             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${wallFind ? "var(--cobalt)" : "var(--ink-faint)"}`, background: wallFind ? "var(--cobalt)" : "transparent", color: wallFind ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontWeight: 600, fontSize: 12.5, lineHeight: 1 }}>
             <Icon name="surface" size={15} />Find walls
           </button>
@@ -10524,7 +10710,7 @@ export default function TakeoffCanvas() {
            {simpleTile("symbol", "symbol", "Auto count", "Auto count — box one symbol, the app counts every match", "Y")}
            <span className="vg-rail-group">AI tools</span>
            {simpleTile("readschedule", "spark", "Read schedule", "Read schedule — finds the wall schedule in this project's drawings; the AI turns it into this project's assemblies", null, () => openReadSchedule(), { armed: schedOpen })}
-           {simpleTile("findwalls", "surface", "Find walls", "Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag", null, () => { setTool("select"); if (wallFind) setWallFind(null); else runFindWalls(); }, { armed: !!wallFind })}
+           {simpleTile("findwalls", "surface", "Find walls", "Find walls — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide) { setWallFind(null); setWallGuide(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide })}
            {simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
            <span className="vg-rail-group">Adjust</span>
            {simpleTile("deduct", "deduct", "Cut out", "Cut out — remove an opening from an area", "D", null, { tint: "var(--c-danger)" })}
@@ -11453,6 +11639,32 @@ export default function TakeoffCanvas() {
                         Handles (corner diamonds + edge grips) rise on the hovered/selected
                         region: drag a corner, drag an edge to move the whole line, Shift-click
                         an edge to add a point, select a corner + Delete to remove it. */}
+                    {/* Find walls, guided — every found run faint; answered stops in their
+                        wall type's colour; the stop being asked about in magenta (runs left
+                        out of it dashed grey) */}
+                    {wallGuide && wallGuide.key === p.key && (() => {
+                      const g = wallGuide, z = tf.scale;
+                      const cur = g.i < g.stops.length ? new Set(g.stops[g.i].ids) : new Set();
+                      const doneCol = new Map();
+                      for (const [s, d] of Object.entries(g.decided)) for (const id of g.stops[s].ids) doneCol.set(id, d.none ? null : (condById[d.condId]?.color || "#1f3fc7"));
+                      return (
+                        <g data-wall-guide style={{ pointerEvents: "none" }}>
+                          {g.walls.map((w) => {
+                            if (cur.has(w.id)) return null;
+                            const col = doneCol.get(w.id);
+                            if (col) return <line key={"wg" + w.id} x1={w.a[0]} y1={w.a[1]} x2={w.b[0]} y2={w.b[1]} stroke={col} strokeOpacity={0.75} strokeWidth={Math.max(w.thickPx, 3 / z)} strokeLinecap="round" />;
+                            return <line key={"wg" + w.id} x1={w.a[0]} y1={w.a[1]} x2={w.b[0]} y2={w.b[1]} stroke={doneCol.has(w.id) ? "#9ca3af" : "#64748b"} strokeOpacity={doneCol.has(w.id) ? 0.35 : 0.22} strokeWidth={Math.max(w.thickPx * 0.6, 2 / z)} strokeLinecap="round" />;
+                          })}
+                          {[...cur].map((id) => {
+                            const w = g.byId.get(id), out = g.out.has(id);
+                            return <g key={"wgc" + id}>
+                              {!out && <line x1={w.a[0]} y1={w.a[1]} x2={w.b[0]} y2={w.b[1]} stroke="#ff00c8" strokeOpacity={0.25} strokeWidth={Math.max(w.thickPx, 3 / z) + 14 / z} strokeLinecap="round" />}
+                              <line x1={w.a[0]} y1={w.a[1]} x2={w.b[0]} y2={w.b[1]} stroke={out ? "#6b7280" : "#ff00c8"} strokeOpacity={out ? 0.8 : 0.9} strokeWidth={out ? 2 / z : Math.max(w.thickPx, 3 / z)} strokeDasharray={out ? `${3 / z} ${4 / z}` : undefined} strokeLinecap="round" />
+                            </g>;
+                          })}
+                        </g>
+                      );
+                    })()}
                     {/* Ceiling grid — each room's grid clipped to the room (holes cut out):
                         mains heavy, cross tees light; border strips amber, slivers (< ½ tile)
                         red; bulkheads/soffits grey; rooms not ticked are dashed outlines */}
@@ -12093,6 +12305,83 @@ export default function TakeoffCanvas() {
           );
         })()}
         {schedOpen && <ScheduleReader findSchedule={findProjectSchedule} renderSheet={renderSheetImage} visibleArea={visibleSheetArea} currentSheet={currentSheetLabel()} onClose={() => setSchedOpen(false)} onAdd={addScheduleAssemblies} />}
+        {/* Find walls, guided — the question card */}
+        {wallGuide && (() => {
+          const g = wallGuide;
+          const picks = guidePicks();
+          const total = g.stops.length, doneN = Object.keys(g.decided).length;
+          const card = { position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(760px, calc(100% - 32px))", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 };
+          const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 11px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 13, fontWeight: 600, lineHeight: 1 });
+          const kbd = { fontFamily: "var(--f-mono)", fontSize: 10.5, opacity: 0.7, border: "1px solid currentColor", padding: "0 4px" };
+          const progress = <div style={{ height: 3, background: "var(--ink-faint)", margin: "8px 0 10px" }}><div style={{ width: `${total ? (100 * doneN) / total : 100}%`, height: "100%", background: "var(--cobalt)", transition: "width .2s" }} /></div>;
+          if (g.i >= total) {
+            const skipped = g.stops.map((_, k) => k).filter((k) => !g.decided[k]);
+            return (
+              <div data-wall-guide-card style={card}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <b style={{ fontSize: 15 }}>Walls done — {g.added} takeoff{g.added === 1 ? "" : "s"} added ({fl(g.lf)})</b>
+                  <button type="button" onClick={() => setWallGuide(null)} style={btn(true)}>Finish</button>
+                </div>
+                {progress}
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {skipped.length > 0 && <button type="button" onClick={() => guideGo(g, skipped[0])} style={btn(false)}>Go back to the {skipped.length} skipped</button>}
+                  {g.low > 0 && <button type="button" onClick={guideAddLow} style={btn(false)} title="Lines the wall checker thought were unlikely walls (table borders, casework…)">Check {g.low} unlikely lines too</button>}
+                  <button type="button" onClick={guideToReview} style={{ ...btn(false), fontWeight: 400 }}>See everything at once</button>
+                </div>
+              </div>
+            );
+          }
+          const st = g.stops[g.i];
+          const runs = st.ids.map((id) => g.byId.get(id));
+          const inRuns = runs.filter((w) => !g.out.has(w.id));
+          const lf = inRuns.reduce((n, w) => n + w.lengthFt, 0);
+          const tag = runs.find((w) => w.tag)?.tag;
+          const th = runs.map((w) => w.thickIn).sort((a, b) => a - b)[runs.length >> 1];
+          const sug = g.suggest[st.key];
+          const sameLeft = g.stops.filter((s, k) => k !== g.i && !g.decided[k] && s.key === st.key).length;
+          const d = g.decided[g.i];
+          return (
+            <div data-wall-guide-card style={card}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
+                <span><b style={{ fontSize: 15 }}>What wall type is this?</b> <span style={{ opacity: 0.7 }}>· {inRuns.length} run{inRuns.length === 1 ? "" : "s"}, {fl(lf)} · {tag ? <>tagged <b>{tag}</b> on the plan</> : <>{th}" thick, no tag</>}</span></span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 10, whiteSpace: "nowrap" }}>
+                  <span style={{ opacity: 0.6 }}>Stop {g.i + 1} of {total}</span>
+                  <button type="button" onClick={() => setWallGuide(null)} title="Stop (Esc) — what you've added stays" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
+                </span>
+              </div>
+              {progress}
+              {d ? (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>{d.none ? "You said these aren't walls." : <>Added as <b>{condById[d.condId]?.finish_tag || "?"}</b>.</>}</span>
+                  <button type="button" onClick={() => guideReopen(g.i)} style={btn(false)}>Change answer</button>
+                  <button type="button" onClick={() => guideAdvance(g)} style={btn(true)}>Next open stop →</button>
+                </div>
+              ) : (<>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {picks.slice(0, 9).map((c, k) => (
+                    <button key={c.id} type="button" onClick={(e) => guideAssign(c.id, e.shiftKey)} title={`${c.finish_tag}${c.spec?.description ? " — " + c.spec.description : ""} (${k + 1}; ⇧${k + 1} = every open stop like this)`} style={btn(c.id === sug)}>
+                      <span style={{ width: 10, height: 10, background: c.color || "#888", display: "inline-block", border: "1px solid rgba(0,0,0,.2)" }} />{c.finish_tag}<span style={kbd}>{k + 1}</span>
+                    </button>
+                  ))}
+                  {picks.length > 9 && (
+                    <select aria-label="Other wall type" value="" onChange={(e) => e.target.value && guideAssign(e.target.value)} style={{ padding: "6px 8px", fontSize: 13 }}>
+                      <option value="">More types…</option>
+                      {picks.slice(9).map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}
+                    </select>
+                  )}
+                  {!picks.length && <span style={{ opacity: 0.7 }}>No wall assemblies in this project yet — add them with Read schedule or the + next to Assembly.</span>}
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  {sug && sameLeft > 0 && <button type="button" onClick={() => guideAssign(sug, true)} style={btn(false)} title="Add this type here and at every other open stop of the same kind">{condById[sug]?.finish_tag} here and at {sameLeft} more like it</button>}
+                  <button type="button" onClick={guideNotWall} style={btn(false)}>Not a wall <span style={kbd}>X</span></button>
+                  <button type="button" onClick={guideSkip} style={btn(false)}>Skip <span style={kbd}>→</span></button>
+                  <button type="button" onClick={guideBack} style={{ ...btn(false), fontWeight: 400 }}>← Back</button>
+                  <span style={{ marginLeft: "auto", opacity: 0.6, fontSize: 12 }}>{sug ? "Enter = highlighted type · " : ""}click a run to leave it out</span>
+                </div>
+              </>)}
+            </div>
+          );
+        })()}
         {ceilBusy && (
           <div style={{ position: "absolute", left: CANVAS_EDGE, bottom: CANVAS_EDGE, width: 340, padding: "12px 14px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, fontSize: 12.5, color: "var(--ink)" }}>
             <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5, opacity: 0.55, marginBottom: 6 }}>Ceiling grid</div>
@@ -12672,6 +12961,7 @@ export default function TakeoffCanvas() {
           multiSheet={groupKeys.length > 1}
           units={units}
           conditions={conditions}
+          usedCondIds={usedCondIds}
           conditionEditProposals={conditionEditProposals} onAcceptConditionEdit={acceptConditionEdit} onRejectConditionEdit={rejectConditionEdit}
           collisionsByCond={scopeByCond} onLookAtCollision={lookAtCollision}
           activeCond={activeCond}

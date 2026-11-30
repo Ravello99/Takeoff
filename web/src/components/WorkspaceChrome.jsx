@@ -8,31 +8,57 @@ import "./workspaceChrome.css";
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
   onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onFocus, onClassic,
   onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies }) {
-  // simple = Vanguard simple mode: only the everyday controls stay visible.
+  // One calm header in every mode: where you are, the three places you go
+  // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
+  // files, review, markups, layout, help — lives in More, so the row never
+  // changes shape and nothing competes with the drawing.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const off = (e) => { if (moreRef.current && !moreRef.current.contains(e.target) && !e.target.closest?.("[role=menu]")) setMoreOpen(false); };
+    const esc = (e) => { if (e.key === "Escape") setMoreOpen(false); };
+    window.addEventListener("pointerdown", off, true); window.addEventListener("keydown", esc);
+    return () => { window.removeEventListener("pointerdown", off, true); window.removeEventListener("keydown", esc); };
+  }, [moreOpen]);
   return <>
     <header className="calm-header">
       <strong className="calm-brand vg-brand"><img src="/brand/logo.png" alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} /><span className="vg-brand-name">Vanguard<em>Takeoff</em></span></strong>
       <div className="calm-project" title={title}><span>{title || "Untitled project"}</span><small>Vanguard Drywall &amp; Acoustics</small></div>
+      <nav className="calm-header-actions vg-nav" aria-label="Project">
+        {onProjects && <button type="button" onClick={onProjects} title="Back to all projects (your work is saved)"><Icon name="chevronLeft" size={14} />Projects</button>}
+        <button type="button" aria-pressed={navigationOpen} onClick={onNavigate} title="The sheets in this plan set"><Icon name="sheets" size={16} />Sheets</button>
+        <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — assemblies, quantities and materials"><Icon name="product" size={16} />Takeoffs</button>
+      </nav>
       <div className="calm-header-actions">
-        {onProjects && <button type="button" onClick={onProjects} title="Back to all projects (your work is saved)"><Icon name="sheets" size={16} />Projects</button>}
-        {onAssemblies && <button type="button" onClick={onAssemblies} title="Open the Assembly builder in a new tab"><Icon name="product" size={16} />Assemblies</button>}
-        <button type="button" onClick={onOpen} title="Open plans — PDF, image, or a .zip plan set"><Icon name="plus" size={16} /><span>{simple ? "Open plans" : "Open"}</span></button>
-        {fileMenu}
-        <button type="button" aria-pressed={navigationOpen} onClick={onNavigate}><Icon name="sheets" size={16} />Sheets</button>
-        {!simple && pinControl}
-        <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool or action"><Icon name="search" size={16} /><span>{simple ? "Search" : "Find an action"}</span><kbd>{keyText("⌘K")}</kbd></button>
-        <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — assemblies, quantities and materials"><Icon name="product" size={16} />{simple ? "Takeoffs" : "Quantities"}</button>
-        {!simple && <button type="button" ref={workButtonRef} aria-expanded={workOpen} onClick={onWork} className="calm-work">Work{running ? <span className="calm-badge">Running</span> : pending > 0 ? <span className="calm-badge">{pending}</span> : null}</button>}
-        {!simple && panelTools}
+        <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool, sheet or action"><Icon name="search" size={16} /><span>Search</span><kbd>{keyText("⌘K")}</kbd></button>
+        <button type="button" onClick={onOpen} title="Add plans — PDF, image, or a .zip plan set (or drop them on the canvas)"><Icon name="plus" size={16} /><span>Add plans</span></button>
         <button type="button" onClick={onReport} className="calm-report" data-tour="report"><Icon name="document" size={16} />Report</button>
-        {!simple && layoutMenu}{helpMenu}{onPremium && <button type="button" className="calm-premium" data-premium-trigger onClick={onPremium}>Request Premium</button>}{!simple && <button type="button" onClick={onClassic} className="calm-classic" title="Return to the current layout without reloading the plan">Classic layout</button>}
+        <div className="vg-more" ref={moreRef}>
+          <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} title="Files, review, markups, layout and help">More<span className="vg-more-caret">▾</span>{!simple && (running || pending > 0) ? <span className="calm-badge">{running ? "•" : pending}</span> : null}</button>
+          {moreOpen && <div className="vg-more-panel" role="dialog" aria-label="More">
+            <div className="vg-more-row">{fileMenu}{onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assemblies</button>}</div>
+            {!simple && <>
+              <div className="vg-more-label">Review &amp; markups</div>
+              <div className="vg-more-row">
+                <button type="button" ref={workButtonRef} aria-expanded={workOpen} onClick={() => { setMoreOpen(false); onWork(); }}>Work &amp; review{running ? <span className="calm-badge">Running</span> : pending > 0 ? <span className="calm-badge">{pending}</span> : null}</button>
+                {pinControl}
+              </div>
+              {panelTools && <div className="vg-more-row">{panelTools}</div>}
+              <div className="vg-more-label">Layout</div>
+              <div className="vg-more-row">{layoutMenu}<button type="button" onClick={() => { setMoreOpen(false); onControls(); }} aria-expanded={controlsOpen}>{controlsOpen ? "Hide all controls" : "All controls"}</button><button type="button" onClick={() => { setMoreOpen(false); onClassic(); }} className="calm-classic">Classic layout</button></div>
+            </>}
+            <div className="vg-more-label">Help</div>
+            <div className="vg-more-row">{helpMenu}</div>
+          </div>}
+        </div>
+        {onPremium && <button type="button" className="calm-premium" data-premium-trigger onClick={onPremium}>Request Premium</button>}
       </div>
     </header>
     <div className="calm-context" aria-label="Current drawing settings">
       <div className="calm-context-scroll">{conditionControl}<span className="calm-separator" />{history}<span className="calm-separator" />{aids}</div>
       <div className="calm-context-pinned">{action}{scaleMenu}
-        <button type="button" onClick={onFocus} title="Focus — hide chrome, keep measuring tools (F)"><Icon name="focus" size={16} /><span className="calm-focus-label">Focus</span></button>
-        {!simple && <button type="button" onClick={onControls} aria-expanded={controlsOpen} title="All existing toolbar controls and settings">{controlsOpen ? "Close controls" : "All controls"}</button>}
+        <button type="button" onClick={onFocus} title="Focus — hide everything but the drawing and the tools (F)"><Icon name="focus" size={16} /><span className="calm-focus-label">Focus</span></button>
       </div>
     </div>
   </>;

@@ -127,6 +127,18 @@ class ServerTest(unittest.TestCase):
         s, ann, _ = admin.req("GET", f"/api/projects/{pid}/annotations")
         self.assertEqual((ann["version"], ann["payload"]["shapes"]), (1, [1]))
 
+        # assemblies actually taken off: only the ones with measurements, with where
+        doc = {"conditions": [{"id": "c1", "finish_tag": "W1"}, {"id": "c2", "finish_tag": "W9"}],
+               "shapes": [{"condition_id": "c1", "computed": {"area_sf": 100, "perimeter_lf": 10}}, {"condition_id": "c1", "computed": {"area_sf": 50}}, 7]}
+        s, out, _ = admin.req("PUT", f"/api/projects/{pid}/annotations", {"version": 1, "payload": doc})
+        self.assertEqual(s, 200)
+        s, out, _ = bob.req("GET", "/api/library/takeoff-assemblies")
+        self.assertEqual(s, 200)
+        mine = [x for x in out["assemblies"] if x["project_id"] == pid]
+        self.assertEqual([(x["assembly"]["finish_tag"], x["takeoffs"], x["sf"]) for x in mine], [("W1", 2, 150.0)])
+        s, out, _ = admin.req("PUT", f"/api/projects/{pid}/annotations", {"version": 2, "payload": {"shapes": [1]}})
+        self.assertEqual(s, 200)
+
         # plan upload, dedupe, revisions, ETag caching, delete + blob GC
         pdf1, pdf2 = b"%PDF-1.4 one", b"%PDF-1.4 two"
         name = "A-101 Floor Plan.pdf"

@@ -112,3 +112,16 @@
 .vs-table .vs-sm { min-width: 56px; }
 .vs-table tr.is-off td { opacity: .45; }
 kbd { font-family: inherit; font-size: 11.5px; border: 1px solid #C9D0DB; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: #fff; }
+
+/* sections: Takeoff Assemblies | Pre-Made Assemblies */
+.va-sections { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; flex-wrap: wrap; }
+.va-section { padding: 8px 14px; border: 1px solid var(--vp-line); border-radius: 8px; background: #fff; font: inherit; font-size: 14px; font-weight: 600; color: #1C2430; cursor: pointer; }
+.va-section span { margin-left: 6px; font-weight: 500; color: var(--vp-muted); font-size: 12px; }
+.va-section.is-on { background: var(--vp-navy); border-color: var(--vp-navy); color: #fff; }
+.va-section.is-on span { color: #c9d4ea; }
+.va-section-hint { margin-left: 8px; }
+.va-grid-two { grid-template-columns: 300px minmax(0, 1fr); }
+.va-facts { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 14px; font-size: 13px; }
+.va-facts b { color: var(--vp-muted); font-weight: 600; margin-right: 4px; }
+.va-taken-mats td { padding: 6px 8px; border-bottom: 1px solid var(--vp-line); font-size: 13px; }
+@media (max-width: 1100px) { .va-grid-two { grid-template-columns: 1fr; } }

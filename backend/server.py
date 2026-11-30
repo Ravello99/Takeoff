@@ -232,6 +232,35 @@ class LoginLimiter:
 
 
 # ── email ───────────────────────────────────────────────────────────────────
+def takeoff_assemblies(c):
+    """The assemblies actually taken off: every project's assemblies that have at
+    least one measurement, with where they were used. Newest projects first."""
+    out = []
+    rows = c.execute("""SELECT pr.id, pr.name, pd.json, pd.updated_at FROM projects pr JOIN project_data pd ON pd.project_id=pr.id
+                        WHERE pr.deleted=0 ORDER BY pd.updated_at DESC""").fetchall()
+    for r in rows:
+        try:
+            doc = json.loads(r["json"]) or {}
+        except (ValueError, TypeError):
+            continue
+        count = {}
+        for sh in doc.get("shapes") or []:
+            if isinstance(sh, dict) and sh.get("condition_id"):
+                cid = sh["condition_id"]
+                comp = sh.get("computed") or {}
+                a = count.setdefault(cid, {"n": 0, "sf": 0.0, "lf": 0.0})
+                a["n"] += 1
+                a["sf"] += float(comp.get("area_sf") or 0)
+                a["lf"] += float(comp.get("perimeter_lf") or 0)
+        for cond in doc.get("conditions") or []:
+            if not isinstance(cond, dict) or cond.get("id") not in count:
+                continue
+            q = count[cond["id"]]
+            out.append({"project_id": r["id"], "project": r["name"], "updated_at": r["updated_at"],
+                        "takeoffs": q["n"], "sf": round(q["sf"], 1), "lf": round(q["lf"], 1), "assembly": cond})
+    return out
+
+
 def get_settings(c) -> dict:
     return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings")}
 
@@ -1096,6 +1125,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_blob(row["hash"])
 
         # ── company-wide libraries ──────────────────────────────────────────
+        if p == ["library", "takeoff-assemblies"] and m == "GET":
+            return self.send_json(200, {"assemblies": takeoff_assemblies(c)})
         if len(p) == 2 and p[0] == "library" and p[1] in LIBRARY_KINDS:
             if m == "GET":
                 row = c.execute("SELECT json FROM library WHERE kind=?", (p[1],)).fetchone()

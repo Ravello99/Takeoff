@@ -872,10 +872,24 @@ function TakeoffsPanel({
   onAddLabel, onRenameLabel, onRemoveLabel,
   onToggleCollapse, onHoldGesture, onTogglePin,
   hiddenConds = NO_HIDDEN, onToggleHidden,
+  usedCondIds = null,   // assemblies with takeoffs anywhere in the project — the list shows only these (+ any picked or made this session)
 }) {
   const [panelTab, setPanelTab] = useState("takeoffs");       // "takeoffs" | "library" | "materials" | "columns"
   const simple = useSimpleMode();
   const [condQuery, setCondQuery] = useState("");             // live filter over the condition list (transient, never persisted)
+  // Only the assemblies this takeoff uses are listed. One picked from "Add an
+  // assembly", or made new this session, joins the list straight away.
+  const [showAllConds, setShowAllConds] = useState(false);
+  const [pickedConds, setPickedConds] = useState(() => new Set());
+  const [addOpen, setAddOpen] = useState(false);
+  const [addQuery, setAddQuery] = useState("");
+  // the assemblies the project had when it was opened (re-read on every hydrate);
+  // anything after that was made here, now
+  const seenCondsRef = useRef(null), seenEpochRef = useRef(null);
+  if (seenCondsRef.current == null || seenEpochRef.current !== epoch || (!seenCondsRef.current.size && conditions.length)) {
+    seenCondsRef.current = new Set(conditions.map((c) => c.id)); seenEpochRef.current = epoch;
+  }
+  const isListed = (c) => !usedCondIds || showAllConds || usedCondIds.has(c.id) || c.id === activeCond || pickedConds.has(c.id) || !seenCondsRef.current.has(c.id);
   const [matLibQuery, setMatLibQuery] = useState("");         // Materials tab search (transient; describes the browser-global library, so hydrate/epoch leaves it alone)
   const [closedGroups, setClosedGroups] = useState(() => new Set()); // collapsed tag-family groups in the grouped view
   // multi-select for bulk edit — VIEW STATE ONLY, never persisted. ⌘/ctrl-click
@@ -927,14 +941,14 @@ function TakeoffsPanel({
   // message also shows (or vice versa)
   const matchesQuery = useCallback((c) => (c.finish_tag || "").toLowerCase().includes(condQ), [condQ]);
   const condView = useMemo(() => {
-    let v = conditions.map((c) => ({ c }));
+    let v = conditions.filter(isListed).map((c) => ({ c }));
     // the ACTIVE condition is force-included past the filter: hotkeys, the
     // strip, and applyTemplate can activate a row the query hides, and the
     // properties editor lives only in the active row — it must stay reachable
     if (condQ) v = v.filter(({ c }) => matchesQuery(c) || c.id === activeCond);
     if (panelPrefs.az) v = [...v].sort((a, b) => natCompare(a.c.finish_tag, b.c.finish_tag));
     return v;
-  }, [conditions, condQ, matchesQuery, activeCond, panelPrefs.az]);
+  }, [conditions, condQ, matchesQuery, activeCond, panelPrefs.az, usedCondIds, showAllConds, pickedConds]);
   const condGroups = useMemo(() => {
     // Vanguard simple mode: always grouped by assembly category (Walls, Ceilings…)
     if (simple && !panelPrefs.az) return groupByCategory(condView, (it) => it.c);
@@ -1316,6 +1330,7 @@ function TakeoffsPanel({
         <HiddenConditionsBar hidden={liveHidden} total={conditions.length} onShowAll={() => onToggleHidden(null)} />
         <div style={{ flex: 1, overflow: "auto" }}>
           {conditions.length === 0 && <div style={{ padding: "12px", color: "var(--ink-muted)" }}>No assemblies yet — add one and start tracing.</div>}
+          {conditions.length > 0 && !condView.length && !condQ && <div style={{ padding: "12px", color: "var(--ink-muted)" }}>Nothing taken off yet. Add an assembly below, or pick one from Assembly at the top, and start measuring — it shows here once it's used.</div>}
           {condGroups.map((g) => (
             <React.Fragment key={g.name ?? "_all"}>
               {g.name != null && (
@@ -1334,7 +1349,41 @@ function TakeoffsPanel({
           ))}
           {searchMiss && <div style={{ padding: "12px", color: "var(--ink-muted)" }}>No conditions match “{condQuery}”.</div>}
           <div style={{ padding: "6px 12px", borderTop: "1px solid var(--ink-faint)" }}>
-            <button onClick={onAddCondition} style={{ width: "100%", padding: "6px 10px", borderRadius: 0, border: "1px dashed var(--ink-faint)", background: "transparent", cursor: "pointer", fontSize: 12.5, color: "var(--ink-muted)" }}>+ assembly</button>
+            {(() => {
+              const unlisted = conditions.filter((c) => !isListed(c));
+              const q = addQuery.trim().toLowerCase();
+              const hits = unlisted.filter((c) => !q || `${c.finish_tag || ""} ${c.category || ""} ${c.spec?.description || ""}`.toLowerCase().includes(q));
+              return <>
+                {!addOpen ? (
+                  <button onClick={() => (unlisted.length ? setAddOpen(true) : onAddCondition())} style={{ width: "100%", padding: "7px 10px", borderRadius: 0, border: "1px dashed var(--ink-faint)", background: "transparent", cursor: "pointer", fontSize: 12.5, color: "var(--ink)", fontWeight: 600 }}>+ Add an assembly</button>
+                ) : (
+                  <div style={{ border: "1px solid var(--ink-faint)", background: "var(--paper-bright)" }}>
+                    <div style={{ display: "flex", gap: 6, padding: 6, borderBottom: "1px solid var(--ink-faint)" }}>
+                      <input name="add-assembly-search" autoFocus value={addQuery} onChange={(e) => setAddQuery(e.target.value)} placeholder="Find an assembly…" onKeyDown={(e) => { if (e.key === "Escape") { setAddOpen(false); setAddQuery(""); } if (e.key === "Enter" && hits[0]) { setPickedConds((s0) => new Set(s0).add(hits[0].id)); onActivate(hits[0].id); setAddOpen(false); setAddQuery(""); } }}
+                        style={{ flex: 1, minWidth: 0, padding: "4px 8px", borderRadius: 0, border: "1px solid var(--ink-faint)", fontSize: 12 }} />
+                      <button onClick={() => { setAddOpen(false); setAddQuery(""); }} title="Close" style={btnClearX}>×</button>
+                    </div>
+                    <div style={{ maxHeight: 240, overflowY: "auto" }}>
+                      {hits.map((c) => (
+                        <button key={c.id} onClick={() => { setPickedConds((s0) => new Set(s0).add(c.id)); onActivate(c.id); setAddOpen(false); setAddQuery(""); }}
+                          style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "6px 10px", border: "none", borderBottom: "1px solid var(--ink-faint)", background: "transparent", cursor: "pointer", textAlign: "left", fontSize: 12.5, color: "var(--ink)" }}>
+                          <span style={{ width: 10, height: 10, background: c.color || "#888", flexShrink: 0 }} />
+                          <b>{c.finish_tag}</b>
+                          <span style={{ color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.spec?.description || c.category || ""}</span>
+                        </button>
+                      ))}
+                      {!hits.length && <div style={{ padding: "8px 10px", color: "var(--ink-muted)" }}>No match.</div>}
+                    </div>
+                    <button onClick={() => { setAddOpen(false); setAddQuery(""); onAddCondition(); }} style={{ width: "100%", padding: "7px 10px", border: "none", background: "var(--paper-cream)", cursor: "pointer", fontSize: 12.5, color: "var(--ink)", fontWeight: 600 }}>+ New assembly</button>
+                  </div>
+                )}
+                {usedCondIds && (unlisted.length > 0 || showAllConds) && (
+                  <button onClick={() => setShowAllConds((v) => !v)} style={{ marginTop: 6, width: "100%", padding: "3px 6px", border: "none", background: "transparent", cursor: "pointer", fontSize: 11, color: "var(--ink-muted)", textDecoration: "underline" }}>
+                    {showAllConds ? "Show only the assemblies on this takeoff" : `Show all ${conditions.length} project assemblies`}
+                  </button>
+                )}
+              </>;
+            })()}
           </div>
           {!simple && <div style={{ padding: "8px 12px", borderTop: "1px solid var(--ink-faint)", color: "var(--ink-muted)", fontSize: 10.5 }}>
             {keyText("Select a shape on the plan, then ⧉ Copy / ⎘ Paste (⌘C / ⌘V) — it lands on the sheet under your cursor.")}

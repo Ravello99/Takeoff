@@ -641,3 +641,17 @@
 .workspace-calm [data-takeoffs-header] .calm-dock-handle {
   color:var(--paper-bright);
 }
+
+/* Vanguard header: Projects · Sheets · Takeoffs on the left, Search · Add plans · Report · More on the right */
+.vg-nav { margin-right:auto; padding-left:var(--sp-2); }
+.vg-more { position:relative; }
+.vg-more-caret { font-size:10px; opacity:.6; margin-left:2px; }
+.vg-more-panel {
+  position:absolute; right:0; top:calc(100% + 6px); z-index:60; min-width:300px; max-width:420px;
+  padding:10px; background:var(--paper-bright); border:1px solid var(--ink-faint); box-shadow:var(--shadow-pop);
+  display:flex; flex-direction:column; gap:6px;
+}
+.vg-more-label { font-size:10.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--ink-muted); margin-top:4px; }
+.vg-more-row { display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+.vg-more-row .calm-panel-tools { display:flex; flex-wrap:wrap; gap:4px; }
+.vg-more-panel button { justify-content:flex-start; }

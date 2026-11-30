@@ -306,12 +306,10 @@ function ProjectsPage({ user }) {
             onKeyDown={(e) => { if (e.key === "Enter") navigate(`/project/${p.id}`); }}>
             <div className="vp-card-icon" aria-hidden>▦</div>
             <h3 title={p.name}>{p.name}</h3>
-            <p className="vp-muted vp-small">{p.plans} plan file{p.plans === 1 ? "" : "s"} · updated {when(p.updated_at)}</p>
-            <p className="vp-muted vp-small">Started by {p.created_by === user.id ? "you" : p.creator || "—"}</p>
-            <div className="vp-card-actions" onClick={(e) => e.stopPropagation()}>
-              <button className="vp-btn vp-primary" onClick={() => navigate(`/project/${p.id}`)}>Open</button>
-              <button className="vp-btn vp-ghost" onClick={() => setRenaming(p)}>Rename</button>
-              {p.can_delete && <button className="vp-btn vp-ghost vp-danger" onClick={() => setDeleting(p)}>Delete</button>}
+            <p className="vp-muted vp-small">{p.plans} plan file{p.plans === 1 ? "" : "s"} · updated {when(p.updated_at)} · by {p.created_by === user.id ? "you" : p.creator || "—"}</p>
+            <div className="vp-card-actions vp-card-quiet" onClick={(e) => e.stopPropagation()}>
+              <button className="vp-link" onClick={() => setRenaming(p)}>Rename</button>
+              {p.can_delete && <button className="vp-link vp-danger" onClick={() => setDeleting(p)}>Delete</button>}
             </div>
           </article>
         ))}
