@@ -11187,6 +11187,11 @@ export default function TakeoffCanvas() {
         moreItems={[
           { section: "Files" },
           ...sheetMenuItems.filter((it) => it && typeof it === "object" && it.onSelect && !/^(pg|f)-/.test(it.id || "")),
+          ...(aiEnabled ? [
+            { section: "Page names" },
+            { id: "title-box", label: titleBox.number || titleBox.title ? "Change where sheet numbers are read…" : "Outline the title block for page names…", onSelect: () => openTitleBox() },
+            { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => prepareProject({ force: true }) },
+          ] : []),
           { section: "Help" },
           { id: "guide", label: "How Vanguard Takeoff works", shortcut: "?", onSelect: () => setGuideOpen(true) },
           { id: "simple-toggle", label: simple ? "Show all tools (advanced)" : "Simple view", onSelect: () => setSimpleMode(!simple) },

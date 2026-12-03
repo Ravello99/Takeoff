@@ -813,11 +813,11 @@ export default function PlanNavigator({
       {mode === "plan" && prepStatus && prepStatus.phase !== "done" && (
         <span style={{ fontSize: 12, color: prepStatus.phase === "error" ? "var(--c-danger)" : "var(--ink-muted)" }}>✨ {prepStatus.phase === "error" ? `AI prep stopped: ${prepStatus.error}` : `${prepStatus.phase}… ${prepStatus.total > 1 ? `${prepStatus.done}/${prepStatus.total}` : ""}`}</span>
       )}
-      {mode === "plan" && onPrepare && !prepStatus && (
+      {mode === "plan" && onPrepare && (!prepStatus || prepStatus.phase === "error") && (
         <button type="button" onClick={onPrepare} title="Have the AI re-name and re-sort every sheet and re-read the plans' legends, notes and wall schedules"
           style={{ ...ctrlBtn, fontSize: 12 }}>✨ Re-sort sheets</button>
       )}
-      {mode === "plan" && onOutlineTitle && !prepStatus && (
+      {mode === "plan" && onOutlineTitle && (!prepStatus || prepStatus.phase === "error") && (
         <button type="button" onClick={onOutlineTitle} title="Outline where this set prints the sheet number and title, on one drawing — every sheet is then named from that spot"
           style={{ ...ctrlBtn, fontSize: 12 }}>{titleBoxSet ? "▭ Title block ✓" : "▭ Outline title block"}</button>
       )}
