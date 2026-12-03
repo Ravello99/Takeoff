@@ -232,6 +232,8 @@ import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
 import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from "../lib/sheetRotation.js";
+import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
+import { boxText, sheetNumberFrom } from "../lib/sheetIndex";
 import { ocrCacheKey } from "../lib/ocr/pageCache";
 import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
@@ -420,6 +422,8 @@ export default function TakeoffCanvas() {
   const [sheetGroup, setSheetGroup] = useState([]);   // sheetKeys shown side-by-side; [] = single-sheet mode
   const [sheetInfo, setSheetInfo] = useState({});   // sheetKey → AI sheet index { number, title, kind, interior_partitions, exterior, ceilings } — persisted (`sheet_info`)
   const [aiPrep, setAiPrep] = useState({});         // sheetKey → the AI's legend / notes / wall-type read, done ahead of Find walls — persisted (`ai_prep`)
+  const [titleBox, setTitleBox] = useState({});       // where this set prints the sheet number / title — outlined once (persisted `title_box`)
+  const [titleBoxOpen, setTitleBoxOpen] = useState(false);
   const [prepStatus, setPrepStatus] = useState(null); // background project prep: { phase, done, total } | null
   const [sheetLevels, setSheetLevels] = useState({}); // sheetKey → level label ("L1") — persisted (additive `sheet_levels` key); groups the gallery for multi-floor sets
   const [lastGroup, setLastGroup] = useState([]);     // most recent side-by-side composition — "Regroup" restores it
@@ -2116,6 +2120,7 @@ export default function TakeoffCanvas() {
     // additive AI keys: the sheet index and the ahead-of-time notes reads (else-clear like sheet_levels)
     setSheetInfo(a.sheet_info && typeof a.sheet_info === "object" && !Array.isArray(a.sheet_info) ? a.sheet_info : {});
     setAiPrep(a.ai_prep && typeof a.ai_prep === "object" && !Array.isArray(a.ai_prep) ? a.ai_prep : {});
+    setTitleBox(a.title_box && typeof a.title_box === "object" && !Array.isArray(a.title_box) ? a.title_box : {});
     // additive `layer_overrides` (#85 — per-sheet PDF-layer Wall/Off overrides
     // for the One-Click mask): same else-clear + shape gate as sheet_levels.
     // Masks are a lazy per-sheet cache — drop them so a loaded snapshot's
@@ -2959,7 +2964,7 @@ export default function TakeoffCanvas() {
     shapes, markups, rfis, approvals, proposals, condition_edit_proposals: conditionEditProposals, rules,
     sheet_group: sheetGroup, last_group: lastGroup, sheet_tabs: openTabs, stitches,
     sheet_levels: sheetLevels, layer_overrides: layerOverrides, provenance_counters: provCounters,
-    sheet_info: sheetInfo, ai_prep: aiPrep,
+    sheet_info: sheetInfo, ai_prep: aiPrep, title_box: titleBox,
   });
   // Runtime restore of a saved payload — the Revisions panel's Restore lands
   // here. A runtime load (unlike mount) can interrupt work in
@@ -6741,6 +6746,48 @@ export default function TakeoffCanvas() {
     const tc = await page.getTextContent();
     return { toks: pageRuns(tc, vp), vp, tc };
   }
+  const titleBoxRef = useRef(titleBox); titleBoxRef.current = titleBox;
+  // a 0–1 box of a sheet as a PNG data URL (for the vision model)
+  async function boxCropUrl(key, box) {
+    const { file, page: pg } = parseSheetKey(key);
+    const page = await (await docFor(file)).getPage(pg);
+    const base = page.getViewport({ scale: 1 });
+    const x0 = box[0] * base.width, y0 = box[1] * base.height, w = (box[2] - box[0]) * base.width, h = (box[3] - box[1]) * base.height;
+    const scale = Math.min(6, 1000 / Math.max(w, h, 1));
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(2, Math.round(w * scale)); cv.height = Math.max(2, Math.round(h * scale));
+    const ctx = cv.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale }) }).promise;
+    return cv.toDataURL("image/png");
+  }
+  // the whole sheet for the outline picker
+  async function sheetPreviewUrl(key, maxW) {
+    const { file, page: pg } = parseSheetKey(key);
+    const page = await (await docFor(file)).getPage(pg);
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(3, maxW / base.width);
+    const vp = page.getViewport({ scale });
+    const cv = document.createElement("canvas");
+    cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+    const ctx = cv.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    return { url: cv.toDataURL("image/jpeg", 0.85), w: base.width, h: base.height };
+  }
+  async function readSheetBox(key, box) {
+    const { toks, vp } = await pageToks(key);
+    return boxText(toks, vp.width, vp.height, box);
+  }
+  async function openTitleBox() {
+    const keys = [];
+    for (const sh of sheets) {
+      let n = 1; try { n = (await docFor(sh.name)).numPages || 1; } catch { continue; }
+      for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
+    }
+    if (!keys.length) { setCommitMsg("Add drawings first."); return; }
+    // start on a floor plan when the index knows one — its title block is typical
+    const first = keys.find((k) => sheetInfo[k]?.kind === "floor_plan") || keys[Math.min(1, keys.length - 1)];
+    setTitleBoxOpen({ sheets: keys.map((k) => ({ key: k, label: tabLabel(k) })), first });
+  }
   async function prepareProject({ force = false } = {}) {
     if (!aiEnabled || prepRunningRef.current) return;
     prepRunningRef.current = true;
@@ -6755,15 +6802,51 @@ export default function TakeoffCanvas() {
       for (let i = 0; i < todo.length; i += 12) {
         setPrepStatus({ phase: "Naming and sorting sheets", done: i, total: todo.length });
         const batch = [];
+        const boxed = {};   // key → { number, title } read in the estimator's outlined spots
+        const scans = [];   // outlined spots with no text layer: read off the image
+        const tb = titleBoxRef.current || {};
         for (const k of todo.slice(i, i + 12)) {
-          try { const { toks, vp, tc } = await pageToks(k); batch.push({ key: k, number: extractSheetNumber(tc, vp) || "", text: titleBlockText(toks, vp.width, vp.height) }); }
-          catch { /* unreadable page */ }
+          try {
+            const { toks, vp, tc } = await pageToks(k);
+            let lead = "";
+            if (tb.number || tb.title) {
+              const nt = boxText(toks, vp.width, vp.height, tb.number), tt = boxText(toks, vp.width, vp.height, tb.title);
+              boxed[k] = { number: sheetNumberFrom(nt) || "", title: tt };
+              if ((tb.number && !nt) || (tb.title && !tt)) scans.push(k);
+              lead = `${tb.number ? `NUMBER BOX: ${nt}\n` : ""}${tb.title ? `TITLE BOX: ${tt}\n` : ""}`;
+            }
+            batch.push({ key: k, number: boxed[k]?.number || extractSheetNumber(tc, vp) || "", text: lead + titleBlockText(toks, vp.width, vp.height, lead ? 700 : 900) });
+          } catch { /* unreadable page */ }
+        }
+        // scanned sheets: crops of the outlined spots go to the vision model
+        for (let j = 0; j < scans.length; j += 4) {
+          try {
+            const crops = [];
+            for (const k of scans.slice(j, j + 4)) {
+              const one = { key: k };
+              if (tb.number && !boxed[k]?.number) one.number_image = await boxCropUrl(k, tb.number);
+              if (tb.title && !boxed[k]?.title) one.title_image = await boxCropUrl(k, tb.title);
+              crops.push(one);
+            }
+            const rr = await vanguardApi("POST", "/api/ai/read-title-crops", { json: { crops } });
+            for (const x of rr.sheets || []) {
+              boxed[x.key] = { number: boxed[x.key]?.number || sheetNumberFrom(x.number) || x.number || "", title: boxed[x.key]?.title || x.title || "" };
+              const b = batch.find((y) => y.key === x.key);
+              if (b) b.text = `NUMBER BOX: ${boxed[x.key].number}\nTITLE BOX: ${boxed[x.key].title}\n` + b.text.replace(/^NUMBER BOX:.*\n|^TITLE BOX:.*\n/gm, "");
+            }
+          } catch { /* the text read still goes */ }
         }
         if (!batch.length) continue;
         try {
           const r = await vanguardApi("POST", "/api/ai/index-sheets", { json: { sheets: batch } });
           const got = {};
-          for (const x of r.sheets || []) { const { key, ...info } = x; got[key] = info; }
+          for (const x of r.sheets || []) {
+            const { key, ...info } = x;
+            // the outlined number wins over the AI's guess (it read the exact spot)
+            if (boxed[key]?.number) info.number = boxed[key].number;
+            if (!info.title && boxed[key]?.title) info.title = boxed[key].title;
+            got[key] = info;
+          }
           if (Object.keys(got).length) setSheetInfo((m) => { const n = { ...m }; for (const [k, v] of Object.entries(got)) n[k] = { ...v, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) }; return n; });
         } catch (e) { setPrepStatus({ phase: "error", error: String(e?.message || e) }); return; }
       }
@@ -14091,7 +14174,7 @@ export default function TakeoffCanvas() {
           cloudMode={cloudMode}
           sheets={sheets} withDoc={docCache.withDoc} withLoadedDoc={docCache.withLoadedDoc} scales={scales} detectedScales={detectedScales} scaleUnconfirmed={scaleUnconfirmed}
           shapes={shapes} labels={(() => { const m = { ...galleryLabels }; for (const [k, si] of Object.entries(sheetInfo)) { const n = sheetDisplayName(si); if (n) m[k] = n; } return m; })()}
-          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={aiEnabled ? () => prepareProject({ force: true }) : undefined}
+          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={aiEnabled ? () => prepareProject({ force: true }) : undefined} onOutlineTitle={aiEnabled ? openTitleBox : undefined} titleBoxSet={!!(titleBox.number || titleBox.title)}
           onLabel={(k, lbl) => setGalleryLabels((m) => (m[k] === lbl ? m : { ...m, [k]: lbl }))}
           onDetect={(k, det) => setDetectedScales((d) => (d[k]?.label === det.label ? d : { ...d, [k]: det }))}
           thumbCacheRef={thumbCacheRef} busyRef={statusRef}
@@ -14173,6 +14256,20 @@ export default function TakeoffCanvas() {
           onMeasure={(id) => { activateCondition(id, { reassign: false }); setProjAsmOpen(false); }}
           onClose={() => setProjAsmOpen(false)}
           onLinkPrices={() => setPriceLinkOpen(true)} unpricedCount={unpricedLines}
+        />
+      )}
+      {titleBoxOpen && (
+        <TitleBoxPicker
+          sheets={titleBoxOpen.sheets}
+          initial={titleBox.number || titleBox.title ? titleBox : { sample: titleBoxOpen.first }}
+          renderPage={sheetPreviewUrl} readBox={readSheetBox}
+          onClose={() => setTitleBoxOpen(false)}
+          onSave={(box, { rename }) => {
+            setTitleBox(box); titleBoxRef.current = box;
+            setTitleBoxOpen(false);
+            if (rename) { setCommitMsg("Renaming every sheet from the outlined spots…"); setTimeout(() => prepareProject({ force: true }), 0); }
+            else setCommitMsg("Title block saved — Re-sort sheets will read every sheet in that spot.");
+          }}
         />
       )}
       {priceLinkOpen && (

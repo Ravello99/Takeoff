@@ -43,3 +43,39 @@ export const KIND_LABELS: Record<string, string> = {
   roof_plan: "Roof", cover: "Cover", site: "Site", structural: "Structural", mechanical: "Mechanical", electrical: "Electrical",
   plumbing: "Plumbing", fire_protection: "Fire protection", specifications: "Specs", other: "Other",
 };
+
+// ── estimator-outlined title block (project.title_box) ──
+// The estimator boxes where the sheet number (and, optionally, the title) sit
+// on one drawing; every sheet is then read in the same spot. Boxes are 0–1 of
+// the page as shown (after any rotation in the app): [x0, y0, x1, y1].
+export type NormBox = [number, number, number, number];
+export interface TitleBox { number?: NormBox | null; title?: NormBox | null; sample?: string }
+
+/** The text inside a 0–1 box of a page, in reading order (rows top to bottom). */
+export function boxText(tokens: Tok[], width: number, height: number, box: NormBox | null | undefined, budget = 300): string {
+  if (!box || !width || !height) return "";
+  const pad = 0.004;
+  const [x0, y0, x1, y1] = [Math.min(box[0], box[2]) - pad, Math.min(box[1], box[3]) - pad, Math.max(box[0], box[2]) + pad, Math.max(box[1], box[3]) + pad];
+  const inside = tokens.filter((t) => {
+    if (!t.str || !t.str.trim()) return false;
+    const cx = (t.x + (t.w || 0) / 2) / width, cy = (t.y - t.h / 2) / height;
+    return cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1;
+  });
+  // rows: tokens whose middles are within half a letter height of each other
+  inside.sort((a, b) => (a.y - a.h / 2) - (b.y - b.h / 2) || a.x - b.x);
+  const rows: Tok[][] = [];
+  for (const t of inside) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs((row[0].y - row[0].h / 2) - (t.y - t.h / 2)) < Math.max(row[0].h, t.h) * 0.5) row.push(t);
+    else rows.push([t]);
+  }
+  const out = rows.map((r) => r.sort((a, b) => a.x - b.x).map((t) => t.str.trim()).join(" ").replace(/\s+/g, " ")).filter(Boolean).join(" / ");
+  return out.length > budget ? out.slice(0, budget) : out;
+}
+
+/** A sheet number out of the text in the number box ("SHEET NO. A2.01" → "A2.01"). */
+export function sheetNumberFrom(text: string): string {
+  const s = String(text || "").toUpperCase().replace(/SHEET\s*(NO\.?|NUMBER|#)?\s*:?/g, " ");
+  const m = s.match(/\b([A-Z]{1,3}[-.\s]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?)\b/);
+  return m ? m[1].replace(/\s+/, "") : "";
+}

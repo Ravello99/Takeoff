@@ -181,7 +181,13 @@ title-block and largest text. Answer ONLY with a JSON array, one object per shee
   "exterior": true if it shows exterior wall framing/sheathing/envelope (building sections, wall sections, envelope details),
   "ceilings": true if it shows ceilings or bulkheads (reflected ceiling plans, ceiling details),
   "why": "a few words"}]
-Mechanical, electrical, plumbing, structural, site and civil sheets are not the contractor's unless they clearly show partitions."""
+Mechanical, electrical, plumbing, structural, site and civil sheets are not the contractor's unless they clearly show partitions.
+When a sheet has "NUMBER BOX:" or "TITLE BOX:" lines, the estimator outlined exactly where this drawing set prints the
+sheet number and title — take the number and title from those lines (title in Title Case), not from other text."""
+READ_TITLE_CROPS_PROMPT = """Each image is a crop of a construction drawing's title block, cut from the spot where this drawing set
+prints the SHEET NUMBER or the SHEET TITLE. The text before each image says which sheet and which field it is.
+Read the text in each crop exactly. Answer ONLY with a JSON array, one object per sheet:
+[{"key": "the sheet key as given", "number": "the sheet number, e.g. 'A2.01'" or "", "title": "the sheet title in Title Case" or ""}]"""
 EMAIL_KEYS = ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from", "public_url")
 INVITE_DAYS = 7
 MAX_JSON = 64 * 1024 * 1024        # takeoff payload / library JSON
@@ -1021,6 +1027,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.ai_build_assembly(c, me)
         if p == ["ai", "index-sheets"] and m == "POST":
             return self.ai_index_sheets(c, me)
+        if p == ["ai", "read-title-crops"] and m == "POST":
+            return self.ai_read_title_crops(c, me)
         if p == ["ai", "review-runs"] and m == "POST":
             return self.ai_review_runs(c, me)
         if p == ["ai", "review-ceilings"] and m == "POST":
@@ -1377,6 +1385,47 @@ class Handler(BaseHTTPRequestHandler):
                               "kind": str(v.get("kind") or "swap").lower() if str(v.get("kind") or "swap").lower() in ("swap", "add", "note") else "note",
                               "replaces": str(v.get("replaces") or "")[:80], "with": str(v.get("with") or "")[:120]} for v in vars_]
         return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "wall": wall})
+
+    def ai_read_title_crops(self, c, me):
+        """Scanned sheets: crops of the estimator-outlined number / title spots →
+        the number and title read off each (vision model). Logged for training."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "AI isn't connected yet.")
+        body = self.read_json()
+        crops = [x for x in (body.get("crops") or []) if isinstance(x, dict) and x.get("key")][:8]
+        content, keys = [], []
+        for x in crops:
+            key = str(x["key"])[:200]
+            for field in ("number", "title"):
+                img = str(x.get(f"{field}_image") or "")
+                if not re.match(r"^data:image/(png|jpeg|webp);base64,", img) or len(img) > 4 * 1024 * 1024:
+                    continue
+                content.append({"type": "text", "text": f"Sheet key: {key} — {field.upper()}:"})
+                content.append({"type": "image_url", "image_url": {"url": img}})
+                if key not in keys:
+                    keys.append(key)
+        if not keys:
+            return self.send_json(200, {"sheets": []})
+        content.append({"type": "text", "text": READ_TITLE_CROPS_PROMPT})
+        model = ai_model(cfg)
+        t0 = time.time()
+        out = ai_request(cfg, "/chat/completions", {
+            "model": model, "temperature": 0, "max_tokens": min(2000, 90 * len(keys) + 200),
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": content}],
+        })
+        ms = int((time.time() - t0) * 1000)
+        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
+        allowed = set(keys)
+        clean = [{"key": str(v["key"]), "number": str(v.get("number") or "")[:20].strip(), "title": str(v.get("title") or "")[:80].strip()}
+                 for v in (extract_json_array(reply) or []) if isinstance(v, dict) and str(v.get("key")) in allowed]
+        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                  ("read_title_crops", me["id"], None, model, reply, json.dumps(clean), ms, time.time()))
+        return self.send_json(200, {"sheets": clean, "ms": ms})
 
     def ai_index_sheets(self, c, me):
         """A batch of sheets (title-block text) → number, title, kind and whether

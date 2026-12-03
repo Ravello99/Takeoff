@@ -69,7 +69,7 @@ export default function PlanNavigator({
   // plan-set (gallery) data
   sheets, withDoc, withLoadedDoc, scales, detectedScales, scaleUnconfirmed = {}, shapes, labels, onLabel, onDetect,
   // AI sheet index (Vanguard): kind + "matters for partitions" per sheet, the prep status, and a re-run
-  sheetInfo = {}, prepStatus = null, onPrepare,
+  sheetInfo = {}, prepStatus = null, onPrepare, onOutlineTitle, titleBoxSet = false,
   // the canvas's "adding drawings" card (reading / uploading / opening), shown over this screen
   addingCard = null,
   thumbCacheRef, busyRef, openTabs, onOpen,
@@ -816,6 +816,10 @@ export default function PlanNavigator({
       {mode === "plan" && onPrepare && !prepStatus && (
         <button type="button" onClick={onPrepare} title="Have the AI re-name and re-sort every sheet and re-read the plans' legends, notes and wall schedules"
           style={{ ...ctrlBtn, fontSize: 12 }}>✨ Re-sort sheets</button>
+      )}
+      {mode === "plan" && onOutlineTitle && !prepStatus && (
+        <button type="button" onClick={onOutlineTitle} title="Outline where this set prints the sheet number and title, on one drawing — every sheet is then named from that spot"
+          style={{ ...ctrlBtn, fontSize: 12 }}>{titleBoxSet ? "▭ Title block ✓" : "▭ Outline title block"}</button>
       )}
       {onBrowseProjects && (
         <button onClick={onBrowseProjects} title="Back to your team's projects"
