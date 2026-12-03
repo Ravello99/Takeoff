@@ -1029,6 +1029,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.ai_index_sheets(c, me)
         if p == ["ai", "read-title-crops"] and m == "POST":
             return self.ai_read_title_crops(c, me)
+        if p == ["ai", "read-crop-text"] and m == "POST":
+            return self.ai_read_crop_text(c, me)
         if p == ["ai", "review-runs"] and m == "POST":
             return self.ai_review_runs(c, me)
         if p == ["ai", "review-ceilings"] and m == "POST":
@@ -1385,6 +1387,44 @@ class Handler(BaseHTTPRequestHandler):
                               "kind": str(v.get("kind") or "swap").lower() if str(v.get("kind") or "swap").lower() in ("swap", "add", "note") else "note",
                               "replaces": str(v.get("replaces") or "")[:80], "with": str(v.get("with") or "")[:120]} for v in vars_]
         return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "wall": wall})
+
+    def ai_read_crop_text(self, c, me):
+        """One crop of a drawing with no text layer (a scan, or lettering drawn as
+        linework) → its text, line by line. Logged for training."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "AI isn't connected yet.")
+        body = self.read_json()
+        img = str(body.get("image") or "")
+        if not re.match(r"^data:image/(png|jpeg|webp);base64,", img) or len(img) > 8 * 1024 * 1024:
+            raise ApiError(400, "Send the crop as a PNG or JPEG image.")
+        kind = "item" if body.get("kind") == "item" else "entry"
+        prompt = ("This is a crop of a construction drawing's wall/partition schedule. Transcribe ALL the text in it exactly, "
+                  "one line per printed line, top to bottom — keep sizes, fractions, gauges, spacings, ratings and abbreviations "
+                  "as written (e.g. 5/8\" GYPSUM BOARD, 6\" 18 GA. STEEL STUDS @ 16\" o.c.). Include the wall type mark "
+                  "(e.g. W6) and the wall name if shown. Leading dashes can be dropped. Output only the text, nothing else.")
+        if kind == "item":
+            prompt = ("This is a crop of a construction drawing's wall schedule listing materials. Transcribe the text exactly, one "
+                      "line per printed line, keeping sizes, fractions, gauges, spacings and abbreviations. Leading dashes can be "
+                      "dropped. Output only the text, nothing else.")
+        model = ai_model(cfg)
+        t0 = time.time()
+        out = ai_request(cfg, "/chat/completions", {
+            "model": model, "temperature": 0, "max_tokens": 600,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": img}}, {"type": "text", "text": prompt}]}],
+        })
+        ms = int((time.time() - t0) * 1000)
+        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
+        reply = re.sub(r"^```[a-z]*\n?|```$", "", reply).strip()
+        lines = [re.sub(r"^\s*[-–•]\s*", "", ln).strip() for ln in reply.splitlines()]
+        text = "\n".join(ln for ln in lines if ln)[:2000]
+        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                  ("read_crop_text", me["id"], None, model, reply, json.dumps({"text": text, "kind": kind}), ms, time.time()))
+        return self.send_json(200, {"text": text, "ms": ms})
 
     def ai_read_title_crops(self, c, me):
         """Scanned sheets: crops of the estimator-outlined number / title spots →

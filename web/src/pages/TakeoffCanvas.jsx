@@ -5512,16 +5512,35 @@ export default function TakeoffCanvas() {
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* fine */ }
     return true;
   }
+  // A box with no text layer (scans, or lettering drawn as linework): the AI
+  // reads the picture and the text fills in — entries and items alike.
+  async function schedReadPicture(key, r, entryId, itemId) {
+    if (!aiEnabled) return;
+    const patch = (fn) => setSchedTeach((s) => s && { ...s, entries: s.entries.map((en) => (en.id !== entryId ? en : fn(en))) });
+    try {
+      const c = await renderCropCanvas(key, r);
+      const image = c.cv.toDataURL("image/png"); c.cv.width = c.cv.height = 0;
+      const res = await vanguardApi("POST", "/api/ai/read-crop-text", { json: { image, kind: itemId ? "item" : "entry" } });
+      const text = String(res.text || "").trim();
+      if (itemId) patch((en) => ({ ...en, items: en.items.map((it) => (it.id !== itemId ? it : { ...it, reading: false, text: it.text || text, conditional: it.conditional || CONDITIONAL_RE.test(text) })) }));
+      else patch((en) => ({ ...en, reading: false, text: en.text || text }));
+    } catch {
+      if (itemId) patch((en) => ({ ...en, items: en.items.map((it) => (it.id !== itemId ? it : { ...it, reading: false })) }));
+      else patch((en) => ({ ...en, reading: false }));
+    }
+  }
   async function schedBoxed(key, r) {
     const st = schedTeachRef.current;
     if (!st) return;
     const spans = await ensureTextSpans(key).catch(() => []);
     const text = textIn(spans, r);
+    const needsRead = !text && aiEnabled;
     if (st.tool === "entry") {
       // bulk: the tool stays armed — box every wall type, then the items
       const id = `e${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [] }], active: s.entries.length });
-      setCommitMsg(`Wall type ${st.entries.length + 1} boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : ""}. Box the next one, or switch to "Box items in our scope".`);
+      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [], reading: needsRead }], active: s.entries.length });
+      setCommitMsg(`Wall type ${st.entries.length + 1} boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : needsRead ? " — reading it…" : ""}. Box the next one, or switch to "Box items in our scope".`);
+      if (needsRead) schedReadPicture(key, r, id, null);
       return;
     }
     if (st.tool === "split") {
@@ -5539,7 +5558,8 @@ export default function TakeoffCanvas() {
       const ei = owner >= 0 ? owner : st.active;
       if (ei < 0) { setCommitMsg("Box a wall type first — items go inside it."); return; }
       const id = `i${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, active: ei, entries: s.entries.map((en, k) => (k === ei ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || "") }] } : en)) });
+      setSchedTeach((s) => s && { ...s, active: ei, entries: s.entries.map((en, k) => (k === ei ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || ""), reading: needsRead }] } : en)) });
+      if (needsRead) schedReadPicture(key, r, st.entries[ei].id, id);
     }
   }
   useEffect(() => {
@@ -13368,7 +13388,7 @@ export default function TakeoffCanvas() {
                 {st.entries.map((e, ei) => (
                   <div key={e.id} onClick={() => schedPatch({ active: ei })} style={{ padding: "6px 8px", margin: "4px 0", border: `1px solid ${ei === st.active ? "var(--cobalt)" : "var(--ink-faint)"}`, cursor: "pointer" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                      <b>Wall type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || "(no text — the picture is sent)"}</span></b>
+                      <b>Wall type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || (e.reading ? "reading…" : "(no text — the picture is sent)")}</span></b>
                       <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.filter((_, k) => k !== ei), active: -1 })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
                     </div>
                     {ei === st.active && e.text && (() => {
@@ -13386,7 +13406,7 @@ export default function TakeoffCanvas() {
                     {e.items.map((it, ii) => (
                       <div key={it.id} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 3 }}>
                         <span style={{ width: 8, height: 8, background: it.conditional ? "#f59e0b" : "#10b981", flexShrink: 0 }} />
-                        <input value={it.text} onChange={(ev) => setItem(ei, ii, { text: ev.target.value })} onClick={(ev) => ev.stopPropagation()} placeholder="(no text read — type it)" style={{ flex: 1, minWidth: 0, padding: "3px 6px", fontSize: 12.5 }} />
+                        <input value={it.text} onChange={(ev) => setItem(ei, ii, { text: ev.target.value })} onClick={(ev) => ev.stopPropagation()} placeholder={it.reading ? "reading…" : "(no text read — type it)"} style={{ flex: 1, minWidth: 0, padding: "3px 6px", fontSize: 12.5 }} />
                         <label onClick={(ev) => ev.stopPropagation()} style={{ display: "inline-flex", gap: 4, alignItems: "center", fontSize: 12, whiteSpace: "nowrap", cursor: "pointer" }}><input type="checkbox" checked={it.conditional} onChange={(ev) => setItem(ei, ii, { conditional: ev.target.checked })} />conditional</label>
                         <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.map((x, k) => (k === ei ? { ...x, items: x.items.filter((_, j) => j !== ii) } : x)) })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
                       </div>
