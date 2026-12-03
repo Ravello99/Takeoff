@@ -231,6 +231,9 @@ import { findOpenings } from "../lib/doorOpenings";
 import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
+import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from "../lib/sheetRotation.js";
+import { ocrCacheKey } from "../lib/ocr/pageCache";
+import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
@@ -1027,7 +1030,7 @@ export default function TakeoffCanvas() {
   const readerRef = useRef(null);
   const [docCache] = useState(() => createDocCache({
     load: (file) => store.loadPdfData(file),
-    open: (data) => pdfjsLib.getDocument({ data }),
+    open: (data, file) => rotatingTask(pdfjsLib.getDocument({ data }), file),   // sheets turned in the app turn in every viewport
     hashing: (file) => (ocrEnabled() && typeof store.beginPdfHash === "function" ? store.beginPdfHash(file) : null),
     // asked live: a stopped read's page may still be rasterizing
     pinned: () => {
@@ -1496,6 +1499,11 @@ export default function TakeoffCanvas() {
   // the merged snap/mask geometry and member placement.
   const [docEpoch, setDocEpoch] = useState(0);
   const groupSig = JSON.stringify(groupKeys) + "@" + docEpoch + "|" + stitchLayoutSig(groupKeys, stitches);
+  // sheets turned in the app (sheet_info[key].rotation) — handed to the pdf.js
+  // wrapper before the render effect runs, and part of its signature
+  const rotMap = useMemo(() => Object.fromEntries(Object.entries(sheetInfo || {}).filter(([, v]) => v && v.rotation).map(([k, v]) => [k, v.rotation])), [sheetInfo]);
+  useMemo(() => setRotations(rotMap), [rotMap]);
+  const rotSig = groupKeys.map((k) => rotMap[k] || 0).join(",");
   readShownRef.current = groupKeys;
   readGate.rendered(readSignature(groupKeys, pageReader.status, pageReader.active()));
   let _px = 0;
@@ -2562,7 +2570,7 @@ export default function TakeoffCanvas() {
       // pool now (not one shared canvas context), so there's no reason to
       // serialize them the way the old left-to-right raster loop had to.
       await Promise.all(metas.flatMap((m) => m.sources.map(async (s) => {
-        getCompositor().openSheet(s.drawKey, s.pageNum, store.loadPdfData(s.file), s.w, s.h);
+        getCompositor().openSheet(s.drawKey, s.pageNum, store.loadPdfData(s.file), s.w, s.h, rotationOf(s.key));
         let canvas = panelCanvasRefs.current.get(s.drawKey);
         for (let t = 0; !canvas && t < 10; t++) {
           await new Promise((r) => requestAnimationFrame(r)); if (stale()) return;
@@ -2748,7 +2756,7 @@ export default function TakeoffCanvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     return () => { renderSeqRef.current++; for (const [, rt] of renderTasksRef.current) { try { rt.cancel(); } catch { /* done */ } } cancelImportRead(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupSig]);
+  }, [groupSig, rotSig]);   // eslint-disable-line react-hooks/exhaustive-deps
   // after the render effect, so a group switch starts loading the new files
   // before the old ones are trimmed (pinFiles above)
   useEffect(() => { docCache.trim(); }, [docCache, pinSig]);
@@ -5349,6 +5357,40 @@ export default function TakeoffCanvas() {
   // assemblies' own colours, which are often several navies and golds alike).
   // Orange comes last: CAD hatch and the plan's own highlights are often orange.
   const WALL_REVIEW_COLORS = ["#e6194b", "#1f5cff", "#00a651", "#f032e6", "#00b8d9", "#7b2cbf", "#9acd32", "#008080", "#b8002e", "#000080", "#8a8a00", "#8b4513", "#ff69b4", "#f58231"];
+  // ── rotate a sheet (bottom-left, under "fit") ──
+  // The sheet the buttons turn: the one on screen, or in a group the panel last clicked.
+  const rotTarget = (() => {
+    const k = panels.length === 1 ? panels[0].key : (focusKey && panels.some((p) => p.key === focusKey) ? focusKey : "");
+    if (!k || isStitchKey(k)) return "";
+    return k;
+  })();
+  function rotateSheet(key, delta) {
+    if (!key || isStitchKey(key)) return;
+    if (stitches.some((st) => st.members.some((m) => m.key === key))) { setCommitMsg("This sheet is part of a stitched sheet — un-stitch it to rotate it."); return; }
+    if (wallGuideRef.current || wallFind) { setCommitMsg("Finish or close Find walls first, then rotate."); return; }
+    const next = ((rotationOf(key) + delta) % 360 + 360) % 360;
+    // takeoffs and notes turn with the sheet (a rigid turn: lengths and areas don't change)
+    if (shapes.some((sh) => sh.sheet_id === key)) {
+      dispatchShape({ type: "replace", shapes: shapes.map((sh) => (sh.sheet_id === key && Array.isArray(sh.verts_norm) ? { ...sh, verts_norm: sh.verts_norm.map((q) => rotateNorm(q, delta)) } : sh)) }, { reset: true });
+    }
+    setMarkups((ms) => ms.map((m) => (m.sheet_id === key ? rotateMarkup(m, delta) : m)));
+    setSheetInfo((m) => {
+      const cur = { ...(m[key] || {}) };
+      if (next) cur.rotation = next; else delete cur.rotation;
+      const n = { ...m };
+      if (Object.keys(cur).length) n[key] = cur; else delete n[key];
+      return n;
+    });
+    // everything read off the page in its old orientation is read again
+    for (const ref of [maskCacheRef, rasterMaskCacheRef, sheetStatsRef, snapGridsRef, vectorSegsRef, segMetaRef, subpathsRef, textMarksRef, segWidthRef, segLumRef, textSpansRef, textTfRef, layerGeoRef, layerInfosRef, dimTextsRef, schedCacheRef, notesCacheRef, scopeResultRef, planIndexRef, canvasInvertedRef]) ref.current?.delete?.(key);
+    for (const k of [...netCacheRef.current.keys()]) if (k.startsWith(`${key}:`)) netCacheRef.current.delete(k);
+    const { file, page } = parseSheetKey(key);
+    forgetThumbs([file], thumbCacheRef.current).catch(() => {});
+    Promise.resolve(typeof store.pdfHash === "function" ? store.pdfHash(file) : null).then((h) => (h ? metaDelete(ocrCacheKey(h, page)) : null)).catch(() => {});
+    selectShape(null); setMulti(null);
+    setCommitMsg(`${tabLabel(key)} rotated ${delta > 0 ? "right" : "left"}${next ? ` (${next}°)` : " — back to how the PDF has it"}. Takeoffs and notes turned with it.`);
+  }
+
   // Wall-type colours: the Find walls highlight colour and the takeoff colour are
   // one and the same. A tag already tied to an assembly with its own colour starts
   // in that colour; when takeoffs are added, an assembly still wearing a shared
@@ -6709,7 +6751,7 @@ export default function TakeoffCanvas() {
         for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
       }
       // 1. the sheet index
-      const todo = keys.filter((k) => force || !sheetInfoRef.current[k]);
+      const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return force || !si || !(si.kind || si.number || si.title); });   // a rotation-only entry is not an index yet
       for (let i = 0; i < todo.length; i += 12) {
         setPrepStatus({ phase: "Naming and sorting sheets", done: i, total: todo.length });
         const batch = [];
@@ -6722,7 +6764,7 @@ export default function TakeoffCanvas() {
           const r = await vanguardApi("POST", "/api/ai/index-sheets", { json: { sheets: batch } });
           const got = {};
           for (const x of r.sheets || []) { const { key, ...info } = x; got[key] = info; }
-          if (Object.keys(got).length) setSheetInfo((m) => ({ ...m, ...got }));
+          if (Object.keys(got).length) setSheetInfo((m) => { const n = { ...m }; for (const [k, v] of Object.entries(got)) n[k] = { ...v, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) }; return n; });
         } catch (e) { setPrepStatus({ phase: "error", error: String(e?.message || e) }); return; }
       }
       // 2. ahead-of-time notes reads for the partition floor plans
@@ -13031,6 +13073,14 @@ export default function TakeoffCanvas() {
           <div onPointerDown={(e) => { if (e.button === 0 && !spaceRef.current) e.stopPropagation(); }} onDoubleClick={(e) => e.stopPropagation()}
             style={{ position: "absolute", left: 14, bottom: 14, display: "flex", flexDirection: "column", gap: 6 }}>
             <button onClick={() => stage.w && fitToView(stage.w, stage.h)} title="Fit sheet to view" style={{ width: 34, height: 34, borderRadius: 0, border: "1px solid var(--ink-faint)", background: "var(--paper-bright)", cursor: "pointer", fontSize: 12 }}>fit</button>
+            {rotTarget && (
+              <div style={{ display: "flex", gap: 0 }}>
+                <button onClick={() => rotateSheet(rotTarget, -90)} title={`Rotate ${tabLabel(rotTarget)} left 90°`} aria-label="Rotate sheet left"
+                  style={{ width: 34, height: 34, borderRadius: 0, border: "1px solid var(--ink-faint)", background: "var(--paper-bright)", cursor: "pointer", fontSize: 15, lineHeight: 1 }}>⟲</button>
+                <button onClick={() => rotateSheet(rotTarget, 90)} title={`Rotate ${tabLabel(rotTarget)} right 90°`} aria-label="Rotate sheet right"
+                  style={{ width: 34, height: 34, borderRadius: 0, border: "1px solid var(--ink-faint)", borderLeft: "none", background: "var(--paper-bright)", cursor: "pointer", fontSize: 15, lineHeight: 1 }}>⟳</button>
+              </div>
+            )}
             <button onClick={() => setDarkMode((d) => !d)} title={darkMode ? "Sheet back to positive print" : "Invert sheet — negative print (affects marked-set export)"}
               style={{ width: 34, height: 34, borderRadius: 0, border: `1px solid ${darkMode ? "var(--cobalt)" : "var(--ink-faint)"}`, background: darkMode ? "var(--cobalt)" : "var(--paper-bright)", color: darkMode ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 13 }}>
               {darkMode ? "☀" : "☾"}</button>

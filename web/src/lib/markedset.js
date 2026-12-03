@@ -622,7 +622,10 @@ export async function buildMarkedSetPdf({ projectName, dark, sheets, shapes, mar
       const [a, b, c, d, e, f] = vpR.transform;
       const det = a * d - b * c;
       toPage = (x, y) => [(d * (x - e) - c * (y - f)) / det, (-b * (x - e) + a * (y - f)) / det];
-      chipRot = degrees(page.rotate || 0);
+      // a sheet turned in the app (vpR carries the turn): the printed page turns too
+      const turn = ((Number(vpR.rotation ?? page.rotate) || 0) % 360 + 360) % 360;
+      if (turn !== ((Number(page.rotate) || 0) % 360 + 360) % 360) pg.setRotation(degrees(turn));
+      chipRot = degrees(turn);
     }
     }
     const ptScale = Math.hypot(...(() => { const p0 = toPage(0, 0), p1 = toPage(1, 0); return [p1[0] - p0[0], p1[1] - p0[1]]; })());

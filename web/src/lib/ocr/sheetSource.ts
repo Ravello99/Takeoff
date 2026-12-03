@@ -59,7 +59,7 @@ export interface DocCache<P, D extends DocLike<P>> {
  * every document until evicted. */
 export function createDocCache<P, D extends DocLike<P> = DocLike<P>>(deps: {
   load(file: string): Promise<Uint8Array>;
-  open(data: Uint8Array): LoadingTask<D>;
+  open(data: Uint8Array, file?: string): LoadingTask<D>;
   hashing(file: string): ((h: Promise<string | null>) => void) | null;
   pinned?(): Iterable<string>;
   maxIdle?: number;
@@ -115,7 +115,7 @@ export function createDocCache<P, D extends DocLike<P> = DocLike<P>>(deps: {
           settle(h);
           if (docs.get(file) === e) report(h);
         }
-        const t = deps.open(data);
+        const t = deps.open(data, file);
         t.promise.then(
           () => { if (docs.get(file) === e) { e.loaded = true; trim(); } },
           // a parse failure would otherwise hold its worker for good

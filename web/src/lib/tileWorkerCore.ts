@@ -1,7 +1,7 @@
 // Lifecycle only; pdf.js and OffscreenCanvas stay in the browser adapter.
 export type TileRender = { type: "renderTile"; reqId: number; sheetKey: string; scale: number; rect: { x: number; y: number; w: number; h: number }; dark: boolean };
 export type TileMessage =
-  | { type: "openSheet"; sheetKey: string; openId: number; pageNum: number; data: ArrayBuffer }
+  | { type: "openSheet"; sheetKey: string; openId: number; pageNum: number; data: ArrayBuffer; rotation?: number }
   | TileRender
   | { type: "cancel"; reqId: number }
   | { type: "closeSheet"; sheetKey: string };
@@ -58,6 +58,13 @@ export function createTileWorkerCore<Page>(deps: TileWorkerDeps<Page>) {
           if (sheets.get(msg.sheetKey) !== entry) return;
           const page = await doc.getPage(msg.pageNum);
           if (sheets.get(msg.sheetKey) !== entry) return;
+          // a sheet turned in the app: every viewport of this page carries the turn
+          if (msg.rotation) {
+            const p = page as unknown as { rotate?: number; getViewport(o: Record<string, unknown>): unknown };
+            const base = p.getViewport.bind(p);
+            const extra = msg.rotation;
+            p.getViewport = (o: Record<string, unknown> = {}) => base({ ...o, rotation: ((((o.rotation as number | undefined) ?? p.rotate ?? 0) + extra) % 360 + 360) % 360 });
+          }
           entry.ready.resolve(page);
           deps.post({ type: "sheetReady", sheetKey: msg.sheetKey, openId: msg.openId });
         } catch (error) {

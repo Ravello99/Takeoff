@@ -156,7 +156,7 @@ export function createTileCompositor() {
 
   /** Idempotent per sheetKey. `dataPromise` must resolve to a FRESH byte copy
    *  (transferred to the worker, not shared with the main-thread pdf.js doc). */
-  function openSheet(sheetKey: string, pageNum: number, dataPromise: Promise<ArrayBuffer | Uint8Array>, imgW: number, imgH: number) {
+  function openSheet(sheetKey: string, pageNum: number, dataPromise: Promise<ArrayBuffer | Uint8Array>, imgW: number, imgH: number, rotation = 0) {
     levelsFor(sheetKey, imgW, imgH);
     if (opened.has(sheetKey)) return;
     opened.add(sheetKey);
@@ -167,7 +167,7 @@ export function createTileCompositor() {
     const ready: Promise<void> = dataPromise.then((data) => {
       if (!current()) return;
       const buf = data instanceof Uint8Array ? data.slice().buffer : data;
-      return pool.openSheet(sheetKey, pageNum, buf);
+      return pool.openSheet(sheetKey, pageNum, buf, rotation);
     }).catch((err) => {
       if (!current()) return;
       opened.delete(sheetKey);
