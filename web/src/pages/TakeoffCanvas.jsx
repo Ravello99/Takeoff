@@ -2277,7 +2277,7 @@ export default function TakeoffCanvas() {
   useEffect(() => { if (tool !== "stamp") setArmedStamp(null); }, [tool]);
   useEffect(() => { if (tool !== "image" && tool !== "pin") setImageAnchor(null); }, [tool]);   // leaving the image marquee drops a half-set anchor (mirrors scheduleAnchor/symbolAnchor reset)
   useEffect(() => { if (tool !== "textcopy") setTextAnchor(null); }, [tool]);
-  useEffect(() => { if (tool !== "select") { setMulti(null); boxSelRef.current = null; setBoxSel(null); } }, [tool]);
+  useEffect(() => { if (tool !== "select") { setMulti(null); boxSelRef.current = null; setBoxSel(null); setPlacing(null); } }, [tool]);
   // Esc twice quickly → back to Select from any tool (each Esc still does its own job)
   useEffect(() => {
     let last = 0;
@@ -3624,7 +3624,7 @@ export default function TakeoffCanvas() {
         else if (e.shiftKey) redoShapeCommand();
         else undoShapeCommand();
       }
-      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") { if (selectedId) { e.preventDefault(); copySelected(); } }
+      else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") { if (selectedId || multi?.shapes?.length) { e.preventDefault(); copySelected(); } }
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") { if (clipRef.current.length) { e.preventDefault(); pasteClipboard(); } }
       else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") { if (selectedId) { e.preventDefault(); duplicateSelected(); } }
     };
@@ -3680,6 +3680,7 @@ export default function TakeoffCanvas() {
       return;
     }
     if (e.button !== 0) return;   // only left-click places points
+    if (placingRef.current) { placeAtRef.current = toImage(e.clientX, e.clientY); dropPlaced(); return; }
     // an image (re)placement is armed → this left-click drops it where it now sits
     // (onPointerMove has been centre-following the cursor). One click ends the mode.
     if (placingImageId) {
@@ -4590,6 +4591,13 @@ export default function TakeoffCanvas() {
   }
   function onPointerMove(e) {
     lastPtrRef.current = [e.clientX, e.clientY];   // paste targets the sheet under the cursor
+    if (placingRef.current && !panRef.current) {
+      const q = toImage(e.clientX, e.clientY);
+      placeAtRef.current = q;
+      const tp = panelAt(q[0]);
+      if (tp && tp.key !== placingRef.current.key) setPlacing({ ...placingRef.current, key: tp.key });
+      if (placeGRef.current) placeGRef.current.setAttribute("transform", `translate(${q[0]} ${q[1]})`);
+    }
     aimSeqRef.current++;                           // deixis freshness tick — see getAimSeed
     // (re)placing an image markup: it rides the cursor until the next click drops
     // it. On the pointer's FIRST canvas contact (or when it crosses to a new sheet)
@@ -7982,13 +7990,98 @@ export default function TakeoffCanvas() {
                                 verts_norm: sel.verts_norm.map((v) => [...v]), from: sel.sheet_id, height_ft: sel.height_ft,
                                 ...(sel.height_override ? { height_override: true } : {}), ...(sel.label ? { label: sel.label } : {}), ...cloneOrigin(sel.origin) });
   function copySelected() {
-    const sel = shapes.find((s) => s.id === selectedId);
-    if (!sel) { setCommitMsg("Select a takeoff to copy."); return; }
-    clipRef.current = [clipEntry(sel)];
-    setCommitMsg("Copied — ⌘V pastes onto the sheet under your cursor.");
+    const ids = multi?.shapes?.length ? multi.shapes : selectedId ? [selectedId] : [];
+    let picked = shapes.filter((sh) => ids.includes(sh.id) && Array.isArray(sh.verts_norm) && sh.verts_norm.length);
+    if (!picked.length) { setCommitMsg("Select a takeoff to copy — or drag a box round a whole unit."); return; }
+    // one sheet's worth: the sheet most of the selection is on
+    const tally = {};
+    for (const sh of picked) tally[sh.sheet_id] = (tally[sh.sheet_id] || 0) + 1;
+    const from = Object.entries(tally).sort((a, b) => b[1] - a[1])[0][0];
+    picked = picked.filter((sh) => sh.sheet_id === from);
+    clipRef.current = picked.map(clipEntry);
+    // the group in real feet about its centre, so it can land on a sheet at another scale
+    const sp = panelByKey(from), upp = uppFor(from) || 0;
+    const k = upp || 1;
+    const all = picked.flatMap((sh) => sh.verts_norm.map(([x, y]) => [x * sp.img.w * k, y * sp.img.h * k]));
+    const cx = (Math.min(...all.map((q) => q[0])) + Math.max(...all.map((q) => q[0]))) / 2;
+    const cy = (Math.min(...all.map((q) => q[1])) + Math.max(...all.map((q) => q[1]))) / 2;
+    clipGroupRef.current = {
+      from, real: !!upp,
+      items: picked.map((sh, i) => ({ entry: clipRef.current[i], pts: sh.verts_norm.map(([x, y]) => [x * sp.img.w * k - cx, y * sp.img.h * k - cy]) })),
+    };
+    setCommitMsg(`Copied ${picked.length} takeoff${picked.length === 1 ? "" : "s"} — ⌘V, then click to drop it into each matching unit (R rotates, F mirrors, Esc stops).`);
   }
+  // ── place copies: a copied group rides the cursor; rotate / mirror; click drops
+  // it as many times as needed (typical units). Real-world size is kept, so it
+  // lands right on a sheet drawn at another scale.
+  const clipGroupRef = useRef(null);
+  const [placing, setPlacing] = useState(null);     // { key, rot, mx, n }
+  const placingRef = useRef(null); placingRef.current = placing;
+  const placeGRef = useRef(null);
+  const placeAtRef = useRef(null);                  // last stage point under the cursor
+  function startPlacing() {
+    const g = clipGroupRef.current;
+    if (!g?.items?.length) return false;
+    const at = lastPtrRef.current ? toImage(lastPtrRef.current[0], lastPtrRef.current[1]) : null;
+    const tp = at ? panelAt(at[0]) : focusPanel;
+    placeAtRef.current = at;
+    setPlacing({ key: tp?.key || g.from, rot: 0, mx: false, n: 0 });
+    setTool("select"); selectShape(null);
+    setCommitMsg("Move onto the matching unit and click to drop. R / ⇧R rotate 90°, [ ] rotate 5°, F mirrors, Esc when done.");
+    return true;
+  }
+  // the group's points in the target sheet's pixels, centred on 0,0
+  function placedPts(pl) {
+    const g = clipGroupRef.current;
+    if (!g || !pl) return [];
+    const uppT = uppFor(pl.key) || 0;
+    const k = g.real ? (uppT ? 1 / uppT : 0) : 1;
+    if (!k) return null;   // target has no scale yet
+    const a = (pl.rot * Math.PI) / 180, ca = Math.cos(a), sa = Math.sin(a);
+    return g.items.map((it) => it.pts.map(([x, y]) => { const xm = pl.mx ? -x : x; return [(xm * ca - y * sa) * k, (xm * sa + y * ca) * k]; }));
+  }
+  function dropPlaced() {
+    const pl = placingRef.current, g = clipGroupRef.current, at = placeAtRef.current;
+    if (!pl || !g || !at) return;
+    const tp = panelAt(at[0]);
+    if (!tp) return;
+    if (tp.key !== pl.key) { setPlacing({ ...pl, key: tp.key }); return; }
+    const pts = placedPts(pl);
+    if (!pts) { setCommitMsg(`Set the scale for ${labelFor(tp)} first — the copy keeps its real size.`); return; }
+    const lx = at[0] - tp.xOffset, ly = at[1];
+    let outside = false;
+    const made = g.items.map((it, i) => {
+      const vn = pts[i].map(([x, y]) => { const nx = (lx + x) / tp.img.w, ny = (ly + y) / tp.img.h; if (nx < -0.001 || nx > 1.001 || ny < -0.001 || ny > 1.001) outside = true; return [Math.min(1, Math.max(0, nx)), Math.min(1, Math.max(0, ny))]; });
+      const c = it.entry;
+      const sh = { sheet_id: tp.key, condition_id: c.condition_id, measure_role: c.measure_role, verts_norm: vn, ...(c.height_ft != null ? { height_ft: c.height_ft } : {}), ...(c.height_override ? { height_override: true } : {}), ...(c.label ? { label: c.label } : {}), ...cloneOrigin(c.origin) };
+      return { ...sh, computed: recomputeShape(sh) };
+    });
+    if (outside) { setCommitMsg("Part of the copy is off the sheet — move it fully onto the drawing."); return; }
+    dispatchShape({ type: "add", shapes: made });
+    setPlacing({ ...pl, n: pl.n + 1 });
+    setCommitMsg(`Dropped copy ${pl.n + 1} (${made.length} takeoff${made.length === 1 ? "" : "s"}) on ${labelFor(tp)}. Keep clicking for the next unit — Esc when done, ⌘Z takes the last one back.`);
+  }
+  useEffect(() => {
+    if (!placing) return;
+    const onKey = (e) => {
+      const t = e.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+      const pl = placingRef.current; if (!pl) return;
+      const k = e.key.toLowerCase();
+      let next = null;
+      if (k === "escape") { e.preventDefault(); e.stopImmediatePropagation(); setPlacing(null); setCommitMsg(pl.n ? `Placed ${pl.n} cop${pl.n === 1 ? "y" : "ies"}.` : "Placing cancelled."); return; }
+      if (k === "r" && !e.metaKey && !e.ctrlKey) next = { ...pl, rot: (pl.rot + (e.shiftKey ? 270 : 90)) % 360 };
+      else if (k === "]") next = { ...pl, rot: (pl.rot + 5) % 360 };
+      else if (k === "[") next = { ...pl, rot: (pl.rot + 355) % 360 };
+      else if (k === "f" && !e.metaKey && !e.ctrlKey) next = { ...pl, mx: !pl.mx, rot: (360 - pl.rot) % 360 };
+      if (next) { e.preventDefault(); e.stopImmediatePropagation(); setPlacing(next); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [!!placing]);   // eslint-disable-line react-hooks/exhaustive-deps
   function pasteClipboard(offset = 0.03) {
     if (!clipRef.current.length) return;
+    if (clipGroupRef.current?.items?.length && startPlacing()) return;
     const tp = lastPtrRef.current ? panelAt(toImage(lastPtrRef.current[0], lastPtrRef.current[1])[0]) : focusPanel;
     const needsScale = clipRef.current.some((c) => c.measure_role !== "count");
     if (needsScale && !uppFor(tp.key)) { setCommitMsg(`Set the scale for ${labelFor(tp)} first — paste recomputes SF/LF there.`); return; }
@@ -8013,6 +8106,7 @@ export default function TakeoffCanvas() {
     const sel = shapes.find((s) => s.id === selectedId);
     if (!sel) { setCommitMsg("Select a takeoff to duplicate."); return; }
     clipRef.current = [clipEntry(sel)];
+    clipGroupRef.current = null;
     pasteClipboard();
   }
   // Mirror the selected shape about its own bbox center — an isometry, so SF/LF
@@ -12906,6 +13000,27 @@ export default function TakeoffCanvas() {
                   </g>
                 );
               })}
+              {/* place copies: the copied group riding the cursor */}
+              {placing && (() => {
+                const pts = placedPts(placing);
+                if (!pts) return null;
+                const at = placeAtRef.current || [0, 0];
+                const g = clipGroupRef.current;
+                return (
+                  <g ref={placeGRef} transform={`translate(${at[0]} ${at[1]})`} pointerEvents="none" data-placing>
+                    {g.items.map((it, i) => {
+                      const col = condById[it.entry.condition_id]?.color || "#1f5cff";
+                      const line = pts[i].map((q) => q.join(",")).join(" ");
+                      if (it.entry.measure_role === "count") return pts[i].map((q, j) => <circle key={`${i}-${j}`} cx={q[0]} cy={q[1]} r={6 / tf.scale} fill={col} fillOpacity={0.6} />);
+                      const open = it.entry.measure_role === "linear" || it.entry.measure_role === "surface_area";
+                      return open
+                        ? <polyline key={i} points={line} fill="none" stroke={col} strokeOpacity={0.85} strokeWidth={3 / tf.scale} strokeDasharray={`${6 / tf.scale} ${4 / tf.scale}`} />
+                        : <polygon key={i} points={line} fill={col} fillOpacity={0.18} stroke={col} strokeWidth={2 / tf.scale} strokeDasharray={`${6 / tf.scale} ${4 / tf.scale}`} />;
+                    })}
+                    <circle r={5 / tf.scale} fill="#fff" stroke="#1f5cff" strokeWidth={2 / tf.scale} />
+                  </g>
+                );
+              })()}
               {/* group selection: the box being dragged, and an outline round each selected note */}
               {boxSel && <rect x={Math.min(boxSel.x0, boxSel.x1)} y={Math.min(boxSel.y0, boxSel.y1)} width={Math.abs(boxSel.x1 - boxSel.x0)} height={Math.abs(boxSel.y1 - boxSel.y0)} fill="rgba(31,92,255,0.08)" stroke="#1f5cff" strokeWidth={1.2 / tf.scale} strokeDasharray={`${5 / tf.scale} ${3 / tf.scale}`} pointerEvents="none" />}
               {multi?.markups.length > 0 && markups.filter((m) => multi.markups.includes(m.id) && panelKeySet.has(m.sheet_id)).map((m) => {
@@ -13132,7 +13247,17 @@ export default function TakeoffCanvas() {
           </div>
 
           {!(view === "gallery" || view === "picker") && <DrawingProgress importing={importing} transfers={transfers} />}
-          {multi && (multi.shapes.length + multi.markups.length) > 1 && (() => {
+          {placing && (
+            <div data-place-bar onPointerDown={(e) => e.stopPropagation()} style={{ position: "absolute", left: "50%", bottom: 18, transform: "translateX(-50%)", zIndex: 31, display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--paper-bright)", border: "1px solid var(--cobalt)", boxShadow: "0 6px 20px rgba(0,0,0,.16)", fontSize: 13, whiteSpace: "nowrap" }}>
+              <b>Placing {clipGroupRef.current?.items.length} takeoff{clipGroupRef.current?.items.length === 1 ? "" : "s"}</b>
+              <span style={{ color: "var(--ink-muted)" }}>{placing.n ? `${placing.n} dropped · ` : ""}{placing.rot}°{placing.mx ? " · mirrored" : ""}{placedPts(placing) ? "" : " · set this sheet's scale first"}</span>
+              {[["⟲ 90°", { rot: (placing.rot + 270) % 360 }, "Rotate left (⇧R)"], ["⟳ 90°", { rot: (placing.rot + 90) % 360 }, "Rotate right (R)"], ["−5°", { rot: (placing.rot + 355) % 360 }, "Nudge left ([)"], ["+5°", { rot: (placing.rot + 5) % 360 }, "Nudge right (])"], ["⇋ Mirror", { mx: !placing.mx, rot: (360 - placing.rot) % 360 }, "Mirror — for flipped units (F)"]].map(([label, p, title]) => (
+                <button key={label} type="button" title={title} onClick={() => setPlacing({ ...placing, ...p })} style={{ border: "1px solid var(--ink-faint)", background: "transparent", padding: "4px 9px", cursor: "pointer", fontSize: 12.5 }}>{label}</button>
+              ))}
+              <button type="button" onClick={() => { setCommitMsg(placing.n ? `Placed ${placing.n} cop${placing.n === 1 ? "y" : "ies"}.` : "Placing cancelled."); setPlacing(null); }} style={{ border: "1px solid var(--cobalt)", background: "var(--cobalt)", color: "#fff", padding: "4px 12px", cursor: "pointer", fontSize: 12.5, fontWeight: 700 }}>Done</button>
+            </div>
+          )}
+          {!placing && multi && (multi.shapes.length + multi.markups.length) > 1 && (() => {
             const n = multi.shapes.length + multi.markups.length;
             const lf = shapes.filter((sh) => multi.shapes.includes(sh.id)).reduce((t, sh) => t + (Number(sh.computed?.perimeter_lf) || 0), 0);
             const sf = shapes.filter((sh) => multi.shapes.includes(sh.id)).reduce((t, sh) => t + (sh.measure_role === "deduct" ? -1 : 1) * (Number(sh.computed?.area_sf) || 0), 0);
@@ -13146,6 +13271,7 @@ export default function TakeoffCanvas() {
                     {conditions.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}{c.spec?.description ? ` — ${String(c.spec.description).slice(0, 40)}` : ""}</option>)}
                   </select>
                 )}
+                {multi.shapes.length > 0 && <button type="button" title="Copy, then drop it into each matching unit (⌘C, ⌘V)" onClick={() => { copySelected(); setTimeout(() => startPlacing(), 0); }} style={{ border: "1px solid var(--cobalt)", background: "transparent", color: "var(--cobalt)", padding: "4px 10px", cursor: "pointer", fontSize: 12.5, fontWeight: 700 }}>Copy to other units</button>}
                 <button type="button" onClick={deleteMulti} style={{ border: "1px solid #e3b4ab", background: "#fff5f3", color: "#b03a26", padding: "4px 10px", cursor: "pointer", fontSize: 12.5 }}>Delete</button>
                 <button type="button" onClick={() => setMulti(null)} style={{ border: "1px solid var(--ink-faint)", background: "transparent", padding: "4px 10px", cursor: "pointer", fontSize: 12.5 }}>Clear</button>
               </div>
