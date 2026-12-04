@@ -467,6 +467,12 @@ function AISettings() {
 // myFBM price sync: the account the server signs in with, and the saved list
 // it reads (Materials → Update from myFBM). The password is stored on this
 // server only and never sent back to the browser.
+function fbmReportLine(r) {
+  const when = new Date(r.at * 1000).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  if (r.error) return `Daily run ${when}: ${r.error}`;
+  return `Daily run ${when}: ${r.updated.length} price${r.updated.length === 1 ? "" : "s"} updated${r.review ? `, ${r.review} item${r.review === 1 ? "" : "s"} to review` : ""}`;
+}
+
 function FbmSettings() {
   const [cfg, setCfg] = useState(null);
   const [f, setF] = useState(null);
@@ -474,7 +480,7 @@ function FbmSettings() {
   const [msg, setMsg] = useState("");
   const load = useCallback(() => api("GET", "/api/settings/fbm").then((c) => {
     setCfg(c);
-    setF({ fbm_username: c.fbm_username, fbm_password: "", fbm_list: c.fbm_list });
+    setF({ fbm_username: c.fbm_username, fbm_password: "", fbm_list: c.fbm_list, fbm_daily: c.fbm_daily, fbm_daily_hour: c.fbm_daily_hour });
   }), []);
   useEffect(() => { load(); }, [load]);
   const save = useSubmit(async () => {
@@ -490,7 +496,8 @@ function FbmSettings() {
     <section className="vp-panel">
       <div className="vp-panel-head">
         <h2>myFBM prices</h2>
-        <span className={ready ? "vp-pill vp-pill-ok" : "vp-pill"}>{ready ? `Signing in as ${cfg.fbm_username}` : !cfg.installed ? "Browser not installed on the server" : "Not set up"}</span>
+        <span className={ready ? "vp-pill vp-pill-ok" : "vp-pill"}>{ready ? `Signing in as ${cfg.fbm_username}${cfg.fbm_daily ? " · daily" : ""}` : !cfg.installed ? "Browser not installed on the server" : "Not set up"}</span>
+        {cfg.last_report && <span className="vp-muted vp-small">{fbmReportLine(cfg.last_report)}</span>}
         <button className="vp-btn vp-ghost" onClick={() => setOpen((v) => !v)}>{open ? "Hide settings" : "Settings"}</button>
       </div>
       {open && (
@@ -502,6 +509,20 @@ function FbmSettings() {
             <Field label={cfg.has_password ? "Password (leave blank to keep)" : "Password"} type="password" value={f.fbm_password} onChange={set("fbm_password")} autoComplete="new-password" />
             <Field label="List name (blank = your only list)" value={f.fbm_list} onChange={set("fbm_list")} placeholder="Vanguard pricing" />
           </div>
+          <label className="vp-check">
+            <input type="checkbox" checked={!!f.fbm_daily} onChange={(e) => setF({ ...f, fbm_daily: e.target.checked })} />
+            Update prices automatically once a day, after
+            <select value={f.fbm_daily_hour} onChange={(e) => setF({ ...f, fbm_daily_hour: Number(e.target.value) })} style={{ margin: "0 6px", font: "inherit" }} aria-label="Hour">
+              {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{`${((h + 11) % 12) + 1}:00 ${h < 12 ? "am" : "pm"}`}</option>)}
+            </select>
+            <span className="vp-muted vp-small">server time (now {cfg.server_time}{cfg.server_zone ? ` ${cfg.server_zone}` : ""})</span>
+          </label>
+          <p className="vp-muted vp-small">The daily run only updates materials already linked to an FBM item (from a reviewed sync or the same SKU), and pushes those prices into your assemblies. New items wait for you in Materials → Update from myFBM. If myFBM asks for a sign-in code, the daily run stops and says so here.</p>
+          {cfg.last_report?.updated?.length > 0 && (
+            <details className="vp-small"><summary>Last daily run: {cfg.last_report.updated.length} price{cfg.last_report.updated.length === 1 ? "" : "s"} changed</summary>
+              <ul>{cfg.last_report.updated.map((u, i) => <li key={i}>{u.name}: {u.old == null ? "—" : `$${u.old.toFixed(2)}`} → ${u.new.toFixed(2)}</li>)}</ul>
+            </details>
+          )}
           {save.error && <p className="vp-error">{save.error}</p>}
           {msg && <p className="vp-ok">{msg}</p>}
           <div className="vp-row"><button className="vp-btn vp-primary" disabled={save.busy}>Save</button></div>

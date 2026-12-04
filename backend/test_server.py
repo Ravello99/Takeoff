@@ -482,3 +482,37 @@ class SseTest(unittest.TestCase):
         self.assertEqual(out["choices"][0]["message"]["content"], '[{"a": 1}]')
         self.assertEqual(out["choices"][0]["finish_reason"], "stop")
         self.assertEqual(out["model"], "qwen3-vl:8b-instruct")
+
+
+class FbmDailyTest(unittest.TestCase):
+    def test_prices_go_to_linked_materials_and_assemblies(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = server.App(Path(d), None)
+            lib = [{"id": "a", "name": "Stud", "fbm_sku": "112233", "unit_cost": 9.5},
+                   {"id": "b", "name": "Board", "sku": "445566", "unit_cost": 18},
+                   {"id": "c", "name": "Mud", "unit_cost": 22}]
+            tpl = [{"id": "t1", "materials": [{"lib_id": "a", "unit_cost": 9.5}, {"lib_id": "b", "unit_cost": 36, "cost_factor": 2},
+                                              {"lib_id": "a", "unit_cost": 7, "price_manual": True}]}]
+            c = app.db()
+            c.execute("INSERT INTO library VALUES ('materials',?,0)", (json.dumps(lib),))
+            c.execute("INSERT INTO library VALUES ('templates',?,0)", (json.dumps(tpl),))
+            c.commit(); c.close()
+            job = {"state": "done", "items": [{"sku": "112233", "unit_cost": 9.95}, {"sku": "445566", "unit_cost": 18},
+                                              {"sku": "999", "unit_cost": 1}]}
+            rep = server.fbm_auto_apply(app, job)
+            self.assertEqual([u["name"] for u in rep["updated"]], ["Stud"])
+            self.assertEqual((rep["unchanged"], rep["review"]), (1, 1))
+            c = app.db()
+            lib2 = json.loads(c.execute("SELECT json FROM library WHERE kind='materials'").fetchone()["json"])
+            tpl2 = json.loads(c.execute("SELECT json FROM library WHERE kind='templates'").fetchone()["json"])
+            c.close()
+            self.assertEqual(lib2[0]["unit_cost"], 9.95)
+            self.assertEqual(lib2[0]["price_history"][0]["source"], "myFBM (daily)")
+            self.assertEqual(lib2[1]["fbm_sku"], "445566")          # linked by its SKU from now on
+            self.assertEqual(tpl2[0]["materials"][0]["unit_cost"], 9.95)
+            self.assertEqual(tpl2[0]["materials"][1]["unit_cost"], 36)   # 18 × 2, unchanged
+            self.assertEqual(tpl2[0]["materials"][2]["unit_cost"], 7)    # typed by hand stays
+
+    def test_a_failed_run_reports(self):
+        rep = server.fbm_auto_apply(None, {"state": "error", "error": "No sign-in code was entered within 5 minutes."})
+        self.assertIn("sign-in code", rep["error"])

@@ -189,7 +189,7 @@ prints the SHEET NUMBER or the SHEET TITLE. The text before each image says whic
 Read the text in each crop exactly. Answer ONLY with a JSON array, one object per sheet:
 [{"key": "the sheet key as given", "number": "the sheet number, e.g. 'A2.01'" or "", "title": "the sheet title in Title Case" or ""}]"""
 EMAIL_KEYS = ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from", "public_url")
-FBM_KEYS = ("fbm_username", "fbm_password", "fbm_list")
+FBM_KEYS = ("fbm_username", "fbm_password", "fbm_list", "fbm_daily", "fbm_daily_hour")
 INVITE_DAYS = 7
 MAX_JSON = 64 * 1024 * 1024        # takeoff payload / library JSON
 MAX_PDF = 1024 * 1024 * 1024       # 1 GB per plan file
@@ -546,7 +546,7 @@ def fbm_node() -> str:
     return shutil.which("node") or "node"
 
 
-def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None) -> dict:
+def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None, on_done=None, auto: bool = False) -> dict:
     """mode "list": read the saved list; "search": one product search per
     {id, q} in queries (materials the list doesn't have)."""
     import subprocess
@@ -554,7 +554,7 @@ def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None) -> dic
         if FBM_JOB.get("state") in ("running", "needs_code"):
             return dict(FBM_JOB)
         FBM_JOB.clear()
-        FBM_JOB.update({"state": "running", "step": "Starting", "started": time.time(), "mode": mode,
+        FBM_JOB.update({"state": "running", "step": "Starting", "started": time.time(), "mode": mode, "auto": auto,
                         **({"results": {}, "total": len(queries or [])} if mode == "search" else {})})
     env = {**os.environ, "FBM_HOME": str(FBM_HOME), "FBM_USER": cfg.get("fbm_username", ""),
            "FBM_PASS": cfg.get("fbm_password", ""), "FBM_LIST": cfg.get("fbm_list", "")}
@@ -596,6 +596,9 @@ def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None) -> dic
                 if FBM_JOB.get("state") in ("running", "needs_code"):
                     FBM_JOB.update({"state": "error", "error": f"The myFBM reader stopped unexpectedly. {err[-400:]}".strip(),
                                     "finished": time.time()})
+                final = dict(FBM_JOB)
+            if on_done:
+                on_done(final)
         except Exception as e:   # noqa: BLE001 — reported to the app
             with FBM_LOCK:
                 FBM_JOB.update({"state": "error", "error": f"Couldn't start the myFBM reader ({type(e).__name__}: {e}).",
@@ -603,6 +606,139 @@ def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None) -> dic
 
     threading.Thread(target=run, daemon=True).start()
     return dict(FBM_JOB)
+
+
+def fbm_sync_templates(templates: list, by_id: dict) -> tuple[list, bool]:
+    """Catalog prices into linked assembly lines (materialCatalog.js syncAssemblies)."""
+    changed = False
+    out = []
+    for t in templates or []:
+        lines, touched = [], False
+        for line in (t.get("materials") or []):
+            lm = by_id.get(line.get("lib_id")) if isinstance(line, dict) else None
+            if not lm:
+                lines.append(line)
+                continue
+            patch = {}
+            for k in ("unit_cost", "sku", "manufacturer", "supplier"):
+                if k not in lm or lm[k] is None:
+                    continue
+                if k == "unit_cost" and line.get("price_manual"):
+                    continue
+                v = lm[k]
+                try:
+                    if k == "unit_cost" and float(line.get("cost_factor") or 0) > 0:
+                        v = round(float(lm["unit_cost"]) * float(line["cost_factor"]), 2)
+                except (TypeError, ValueError):
+                    pass
+                if line.get(k) != v:
+                    patch[k] = v
+            if patch:
+                touched = True
+                line = {**line, **patch}
+            lines.append(line)
+        if touched:
+            changed = True
+            t = {**t, "materials": lines}
+        out.append(t)
+    return out, changed
+
+
+def fbm_auto_apply(app, job: dict) -> dict:
+    """A daily run's prices onto materials already linked to the same FBM item
+    (fbm_sku, or the material's own SKU). Nothing new is linked or added:
+    unmatched items are counted for the estimator to review."""
+    today = time.strftime("%Y-%m-%d")
+    report = {"at": time.time(), "updated": [], "unchanged": 0, "review": 0, "error": ""}
+    if job.get("state") != "done":
+        report["error"] = job.get("error") or "The daily myFBM read didn't finish."
+        if job.get("state") == "needs_code" or "code" in report["error"].lower():
+            report["error"] = "myFBM asked for a sign-in code. Run Update from myFBM once yourself (Materials) to enter it."
+        return report
+    c = app.db()
+    try:
+        row = c.execute("SELECT json FROM library WHERE kind='materials'").fetchone()
+        lib = json.loads(row["json"]) if row else []
+        if not isinstance(lib, list):
+            lib = []
+        norm = lambda v: re.sub(r"[^a-z0-9]+", " ", str(v or "").lower()).strip()
+        by_fbm = {norm(m.get("fbm_sku")): i for i, m in enumerate(lib) if isinstance(m, dict) and m.get("fbm_sku")}
+        by_sku = {norm(m.get("sku")): i for i, m in enumerate(lib) if isinstance(m, dict) and m.get("sku")}
+        changed = False
+        for it in job.get("items") or []:
+            k = norm(it.get("sku"))
+            i = by_fbm.get(k, by_sku.get(k))
+            try:
+                cost = round(float(it.get("unit_cost")), 2)
+            except (TypeError, ValueError):
+                continue
+            if i is None:
+                report["review"] += 1
+                continue
+            m = dict(lib[i])
+            if not m.get("fbm_sku"):
+                m["fbm_sku"] = str(it.get("sku"))
+                changed = True
+            try:
+                old = float(m.get("unit_cost")) if m.get("unit_cost") not in (None, "") else None
+            except (TypeError, ValueError):
+                old = None
+            if old is not None and abs(old - cost) < 0.005:
+                report["unchanged"] += 1
+                lib[i] = m
+                continue
+            m["unit_cost"] = cost
+            m["cost_updated"] = today
+            m["price_history"] = ([{"date": today, "cost": cost, "source": "myFBM (daily)"}] + list(m.get("price_history") or []))[:24]
+            lib[i] = m
+            changed = True
+            report["updated"].append({"name": m.get("name", ""), "old": old, "new": cost})
+        if changed:
+            now = time.time()
+            c.execute("INSERT INTO library VALUES ('materials',?,?) ON CONFLICT(kind) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+                      (json.dumps(lib), now))
+            trow = c.execute("SELECT json FROM library WHERE kind='templates'").fetchone()
+            if trow:
+                tpl, tchanged = fbm_sync_templates(json.loads(trow["json"]) or [], {m.get("id"): m for m in lib if isinstance(m, dict)})
+                if tchanged:
+                    c.execute("UPDATE library SET json=?, updated_at=? WHERE kind='templates'", (json.dumps(tpl), now))
+            c.commit()
+    finally:
+        c.close()
+    return report
+
+
+def fbm_daily_loop(app):
+    """Once a day after the chosen hour (server time): read the list and
+    apply prices to linked materials. Checked every 10 minutes."""
+    while True:
+        try:
+            c = app.db()
+            try:
+                cfg = get_settings(c)
+            finally:
+                c.close()
+            hour = int(cfg.get("fbm_daily_hour") or 5)
+            today = time.strftime("%Y-%m-%d")
+            due = (cfg.get("fbm_daily") == "1" and cfg.get("fbm_username") and cfg.get("fbm_password") and not fbm_ready()
+                   and time.localtime().tm_hour >= hour and cfg.get("fbm_last_auto_day") != today
+                   and FBM_JOB.get("state") not in ("running", "needs_code"))
+            if due:
+                def done(job, today=today):
+                    rep_ = fbm_auto_apply(app, job)
+                    c2 = app.db()
+                    try:
+                        for k, v in (("fbm_last_auto_day", today), ("fbm_last_report", json.dumps(rep_))):
+                            c2.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+                        c2.commit()
+                    finally:
+                        c2.close()
+                    print(f"[takeoff] myFBM daily: {len(rep_['updated'])} prices updated, {rep_['review']} to review"
+                          f"{' — ' + rep_['error'] if rep_['error'] else ''}", flush=True)
+                fbm_start(cfg, "list", on_done=done, auto=True)
+        except Exception as e:   # noqa: BLE001 — never stop the loop
+            print(f"[takeoff] myFBM daily check failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        time.sleep(600)
 
 
 AI_WARM_LOCK = threading.Lock()
@@ -1132,9 +1268,15 @@ class Handler(BaseHTTPRequestHandler):
         if p == ["settings", "fbm"] and m == "GET":
             self.require_admin(c)
             cfg = get_settings(c)
+            try:
+                report = json.loads(cfg.get("fbm_last_report") or "null")
+            except ValueError:
+                report = None
             return self.send_json(200, {"fbm_username": cfg.get("fbm_username", ""), "fbm_list": cfg.get("fbm_list", ""),
                                         "has_password": bool(cfg.get("fbm_password")), "installed": not fbm_ready(),
-                                        "install_hint": fbm_ready()})
+                                        "install_hint": fbm_ready(), "fbm_daily": cfg.get("fbm_daily") == "1",
+                                        "fbm_daily_hour": int(cfg.get("fbm_daily_hour") or 5), "last_report": report,
+                                        "server_time": time.strftime("%H:%M"), "server_zone": time.strftime("%Z")})
         if p == ["settings", "fbm"] and m == "PUT":
             self.require_admin(c)
             body = self.read_json()
@@ -1144,6 +1286,10 @@ class Handler(BaseHTTPRequestHandler):
                 v = str(body[k] or "").strip()
                 if k == "fbm_password" and not v:
                     continue   # blank = keep the saved password
+                if k == "fbm_daily":
+                    v = "1" if body[k] in (True, "1", "true", 1) else "0"
+                if k == "fbm_daily_hour":
+                    v = str(max(0, min(23, int(v or 5)))) if v.isdigit() else "5"
                 c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
             return self.send_json(200, {"ok": True})
         if p == ["fbm", "sync"] and m == "POST":
@@ -2087,6 +2233,7 @@ def main(argv=None):
     dist = Path(args.dist).resolve() if args.dist else None
     data.mkdir(parents=True, exist_ok=True)
     Handler.app = App(data, dist)
+    threading.Thread(target=fbm_daily_loop, args=(Handler.app,), daemon=True).start()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
     print(f"[takeoff] Vanguard Takeoff on http://{args.host}:{args.port}  (data: {data})", flush=True)
