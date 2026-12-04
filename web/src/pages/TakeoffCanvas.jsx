@@ -232,7 +232,7 @@ import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
 import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from "../lib/sheetRotation.js";
-import { cleanupSheet, CLEAN_GROUPS } from "../lib/sheetCleanup";
+import { cleanupSheet, CLEAN_GROUPS, keptInputs } from "../lib/sheetCleanup";
 import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
 import { boxText, sheetNumberFrom, guessSheetInfo, cleanBoxText, boxCandidates, cornerSheetNumber } from "../lib/sheetIndex";
@@ -6491,10 +6491,15 @@ export default function TakeoffCanvas() {
     const polyFt = polyPx.map(([x, y]) => [x * upp, y * upp]);
     return detectGridRaster(dark, polyFt, 1 / ppf, roomAngle(polyFt));
   }
+  // a read grid → a standard tile: 2×2 or 2×4, allowing for a sheet a little
+  // off scale and for metric tiles (600×600 = 1'-11.6", 600×1200 = 3'-11.2")
   const stdTile = (det) => {
-    const near = (x, y) => Math.abs(x - y) < 0.12;
-    if (near(det.tileU, 2) && near(det.tileV, 2)) return { tileU: 2, tileV: 2 };
-    if (near(det.tileU, 4) && near(det.tileV, 2)) return { tileU: 4, tileV: 2 };
+    const a = Math.min(det.tileU, det.tileV), b = Math.max(det.tileU, det.tileV);
+    if (!(a > 0)) return null;
+    const ratio = b / a;
+    if (Math.abs(a - 2) > 0.3) return null;
+    if (ratio < 1.25) return { tileU: 2, tileV: 2 };
+    if (Math.abs(ratio - 2) < 0.3) return { tileU: 4, tileV: 2 };
     return null;
   };
   async function runCeilingGrid() {
@@ -6508,7 +6513,19 @@ export default function TakeoffCanvas() {
     const exclude = new Set(prefs.exclude || []);
     const auto = prefs.auto !== false;
     const byId = Object.fromEntries(conditions.map((c) => [c.id, c]));
-    const segs = vectorSegsRef.current.get(key);
+    // the sheet's lines without its border and title block, details, building
+    // grid (column) lines and dimensions — those read as ceiling grid lines or
+    // cut rooms in two (the same clean-up as Find walls, reused when it ran)
+    const rawSegs = vectorSegsRef.current.get(key);
+    let segs = rawSegs;
+    if (rawSegs && rawSegs.length >= 400) {
+      try {
+        let labels = cleanRef.current.get(key)?.labels;
+        if (!labels || labels.length !== rawSegs.length / 4) labels = cleanupSheet({ segs: rawSegs, meta: segMetaRef.current.get(key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp }).labels;
+        const kept = keptInputs(labels, new Set(CLEAN_GROUPS.map((g) => g.key)), rawSegs);
+        if (kept.kept > 200) segs = kept.segs;
+      } catch { segs = rawSegs; }
+    }
     const segsFt = segs && segs.length ? Array.from(segs, (v) => v * upp) : [];
     const toPx = (vn) => vn.map(([x, y]) => [x * tp.img.w, y * tp.img.h]);
     const toFt = (px) => px.map(([x, y]) => [x * upp, y * upp]);
@@ -6538,10 +6555,16 @@ export default function TakeoffCanvas() {
           : det && !ceilMatches(r) ? `The drawing's grid here reads ${fmtFtIn(det.tileV)} × ${fmtFtIn(det.tileU)}, but ${b.tag || "the assembly"} is ${tile.tileV}×${tile.tileU} — laid out centred instead.` : "";
         return { ...r, theta, mode: "balanced", note: tagSaysNo ? `Tagged ${tag.text} on the plan — left out.` : note };
       };
+      // one room that can't be read never stops the rest
+      const safeRoom = async (b) => {
+        try { return await makeRoom(b); }
+        catch { return { ...b, polyFt: toFt(b.polyPx), holesFt: b.holesPx.map(toFt), tile: b.said || { tileU: 2, tileV: 2 }, tileFrom: b.said ? "assembly" : "guess", detected: null, how: "", include: b.source === "takeoff",
+          theta: roomAngle(toFt(b.polyPx)), mode: "balanced", note: "This space couldn't be read — check its tile size and layout." }; }
+      };
       const rooms = [];
       for (const d of drawn) {
         const holesPx = [...d.holesPx, ...drawn.filter((o) => nested(o, d)).map((o) => o.px)];
-        rooms.push(await makeRoom({ source: "takeoff", id: d.s.id, label: ceilRoomName(spans, d.px) || d.c.finish_tag || "Ceiling", condId: d.c.id, tag: d.c.finish_tag || "", said: ceilTileFor(d.c), polyPx: d.px, holesPx, excluded: exclude.has(d.c.id) }));
+        rooms.push(await safeRoom({ source: "takeoff", id: d.s.id, label: ceilRoomName(spans, d.px) || d.c.finish_tag || "Ceiling", condId: d.c.id, tag: d.c.finish_tag || "", said: ceilTileFor(d.c), polyPx: d.px, holesPx, excluded: exclude.has(d.c.id) }));
       }
       let found = 0, unread = 0, cut = false;
       if (auto && segs && segs.length) {
@@ -6565,7 +6588,7 @@ export default function TakeoffCanvas() {
           if (fr.areaSf < 20 || overlap(fr.ring) > 0.4) continue;
           const holesPx = [...fr.holes, ...drawnRings.filter((d) => { const c = ringCentroid(d); return pointInPoly(c[0], c[1], fr.ring) && !fr.holes.some((h) => pointInPoly(c[0], c[1], h)); })];
           found++;
-          const r = await makeRoom({ source: "found", id: `found-${found}`, label: ceilRoomName(spans, fr.ring) || `Room ${found}`, condId: null, tag: "", said: null, polyPx: fr.ring, holesPx, excluded: false });
+          const r = await safeRoom({ source: "found", id: `found-${found}`, label: ceilRoomName(spans, fr.ring) || `Room ${found}`, condId: null, tag: "", said: null, polyPx: fr.ring, holesPx, excluded: false });
           if (!r.detected) unread++;
           rooms.push(r);
           if (found % 4 === 0) setCeilBusy(`Reading the grid in each room… ${found} found`);
