@@ -5,7 +5,6 @@
 // PALETTE from components/hatches.jsx, which imports React — don't import
 // this module outside the web app (mcp/ keeps its own mirrored copies).
 
-import { DRYWALL_DEFAULTS } from "./drywallDefaults.js";
 import { RENDER_SCALE } from "./sheets";
 import { STALE_TAB_MESSAGE } from "./store.js";
 import { mintUuid, nowIso } from "./provenance.js";
@@ -83,4 +82,6 @@ export const instantiateTemplate = (t) => ({
 // Fresh-workspace seeding reads the user's template library first; the
 // built-in flooring defaults are only the empty-library fallback. Both paths
 // run instantiateTemplate — ONE condition constructor, no drift.
-export const seedConditions = (library) => (library?.length ? library : DRYWALL_DEFAULTS).map(instantiateTemplate);
+// A new project starts with the company library's assemblies (none built in:
+// assemblies come from the wall/ceiling schedule reader since Dec 2026).
+export const seedConditions = (library) => (library || []).map(instantiateTemplate);

@@ -1,8 +1,10 @@
 import { guessLaborUnit } from "./labor.js";
 // Vanguard Takeoff — default conditions for commercial interior drywall.
 //
-// A fresh workspace is seeded with these when the browser's template library
-// is empty (lib/canvasUtil.js seedConditions). Each condition is a template:
+// These are NOT given to projects any more (Dec 2026): assemblies come from
+// the wall/ceiling schedule reader. They remain as material recipes the
+// reader, the chat actions and the ceiling grid tool build from (base wall,
+// ACT tile, ...). Each one is a template:
 // a short tag (rename it to match the wall/ceiling tags on your drawings),
 // a colour/hatch, a default height for wall types, a waste %, and the
 // material lines that turn the measured quantity into an order list.

@@ -164,8 +164,7 @@ export default function AssembliesPage() {
 
       {templates.length === 0 && (
         <div className="va-banner">
-          <div><strong>Start from Vanguard's commercial drywall set?</strong><p className="vp-muted">20 assemblies (partitions, shaft wall, ceilings, bulkheads, trims) with their materials. You can change everything afterwards.</p></div>
-          <button className="vp-btn vp-primary" onClick={() => { updateTemplates(DRYWALL_DEFAULTS.map((x) => JSON.parse(JSON.stringify(x)))); setSelected(0); if (!library.length) updateLibrary(starterMaterials()); }}>Load the Vanguard set</button>
+          <div><strong>No assemblies yet</strong><p className="vp-muted">Assemblies are built from each project's wall and ceiling schedules: open a project and use <em>Read schedule</em>. Ones you save to the library show up here for every project.</p></div>
         </div>
       )}
 
