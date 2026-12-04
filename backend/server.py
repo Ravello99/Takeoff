@@ -1311,6 +1311,23 @@ class Handler(BaseHTTPRequestHandler):
                     v = normalize_ai_url(v)
                 c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
             return self.send_json(200, {"ok": True, "configured": ai_ready(get_settings(c))})
+        if p == ["training", "summary"] and m == "GET":
+            self.require_admin(c)
+            root = self.app.data / "training"
+            projects, sheets, by_ind = 0, 0, {}
+            if root.exists():
+                for d in root.iterdir():
+                    if not d.is_dir():
+                        continue
+                    n = len(list(d.glob("*.json.gz")))
+                    if not n:
+                        continue
+                    projects += 1
+                    sheets += n
+                    row = c.execute("SELECT industry FROM projects WHERE id=?", (d.name,)).fetchone()
+                    ind = (row["industry"] if row else "") or "unsorted"
+                    by_ind[ind] = by_ind.get(ind, 0) + 1
+            return self.send_json(200, {"projects": projects, "sheets": sheets, "by_industry": by_ind})
         if p == ["settings", "company"] and m == "GET":
             cfg = get_settings(c)   # anyone signed in: proposals use it
             return self.send_json(200, {k: cfg.get(k, "") for k in COMPANY_KEYS})
@@ -1530,6 +1547,22 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(400, "Unknown industry.")
                 c.execute("UPDATE projects SET name=?, industry=?, updated_at=? WHERE id=?", (name, industry, time.time(), pid))
                 return self.send_json(200, {"id": pid, "name": name, "industry": industry})
+            # training data: one sheet of hand takeoffs with the drawing's lines,
+            # saved when a proposal goes out (or on demand) — data/training/<project>/
+            if rest == ["training", "sheet"] and m == "POST":
+                import gzip
+                body = self.read_json()
+                key = str(body.get("key") or "")
+                if not key or not isinstance(body.get("shapes"), list) or not isinstance(body.get("segs"), str):
+                    raise ApiError(400, "Invalid training sheet.")
+                folder = self.app.data / "training" / pid
+                folder.mkdir(parents=True, exist_ok=True)
+                safe = re.sub(r"[^A-Za-z0-9._-]+", "_", key)[:120] or "sheet"
+                rec = {**body, "project_id": pid, "project": pr["name"], "industry": pr["industry"] or "",
+                       "saved_at": time.time(), "saved_by": me["id"]}
+                with gzip.open(folder / f"{safe}.json.gz", "wt", encoding="utf-8") as fh:
+                    json.dump(rec, fh)
+                return self.send_json(200, {"ok": True})
             if rest == ["proposal"] and m == "GET":
                 row = c.execute("SELECT json, updated_at FROM proposals WHERE project_id=?", (pid,)).fetchone()
                 return self.send_json(200, {"proposal": json.loads(row["json"]) if row else None,

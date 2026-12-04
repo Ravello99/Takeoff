@@ -13,7 +13,6 @@ import { PALETTE } from "../components/hatches.jsx";
 import {
   MIN_SCALE, MAX_SCALE,
   QUALITY_CEILING, MAX_CANVAS_DIM, MAX_PANEL_AREA,
-  FLOORING_DEFAULTS,
 } from "./canvasConstants.js";
 
 // Largest pdf.js render scale a wPt×hPt-point page can use within the base budget;

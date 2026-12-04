@@ -277,6 +277,7 @@ const NOTE_EXCLUDE = new Set(["exclude", "demo"]);
 import { findScheduleOnPage } from "../lib/scheduleFinder";
 import { api as vanguardApi, onTransfer } from "../lib/vanguardApi.js";
 import ProposalPage from "../components/vanguard/ProposalPage.jsx";
+import { scoreWalls, scoreAreas, piecesOf, totalScore } from "../lib/finderScore.js";
 import ScheduleReader from "../components/vanguard/ScheduleReader.jsx";
 import DrawingProgress from "../components/vanguard/DrawingProgress.jsx";
 
@@ -6387,6 +6388,112 @@ export default function TakeoffCanvas() {
     }
     return best;
   }
+  // ── training data and the finder score ──────────────────────────────────
+  // A sheet's linework (panel px) whether or not it's open: the open panels'
+  // cache, else read fresh from the PDF the same way the panels do.
+  const trainSavedRef = useRef(0);
+  async function sheetGeometry(key) {
+    const have = vectorSegsRef.current.get(key);
+    if (have && panelImgs[key]) return { segs: have, meta: segMetaRef.current.get(key), width: segWidthRef.current.get(key), lum: segLumRef.current.get(key), w: panelImgs[key].w, h: panelImgs[key].h };
+    const { file, page: pg } = parseSheetKey(key);
+    const page = await (await docFor(file)).getPage(pg);
+    const vp = page.getViewport({ scale: RENDER_SCALE });
+    const g = extractVectorGeometry(await page.getOperatorList(), vp.transform, pdfjsLib.OPS);
+    return { segs: g.segs, meta: g.meta, width: g.width, lum: g.lum, w: vp.width, h: vp.height };
+  }
+  // linework → 0–65535 of the sheet's size, as base64 (a fraction of the JSON size)
+  const packSegs = (segs, w, h) => {
+    const n = segs.length >> 2, q = new Uint16Array(n * 4);
+    for (let i = 0; i < n * 4; i += 2) {
+      q[i] = Math.max(0, Math.min(65535, Math.round((segs[i] / w) * 65535)));
+      q[i + 1] = Math.max(0, Math.min(65535, Math.round((segs[i + 1] / h) * 65535)));
+    }
+    const b = new Uint8Array(q.buffer);
+    let out = "";
+    for (let i = 0; i < b.length; i += 0x8000) out += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(out);
+  };
+  const handSheets = () => [...new Set(shapes.filter((x) => x.sheet_id && !isStitchKey(x.sheet_id) && x.verts_norm?.length >= 2).map((x) => x.sheet_id))];
+  // every sheet with takeoffs: its shapes (with each one's assembly), the
+  // drawing's lines, its text and scale — so the finders can be tuned and
+  // scored against real hand takeoffs, per industry
+  async function saveTrainingSnapshot(reason) {
+    if (!store.projectId) { setCommitMsg("Training data is saved for server projects only."); return; }
+    if (reason !== "manual" && Date.now() - trainSavedRef.current < 10 * 60 * 1000) return;   // one proposal printed twice: once
+    trainSavedRef.current = Date.now();
+    const keys = handSheets();
+    if (!keys.length) { if (reason === "manual") setCommitMsg("Nothing traced yet — take off a sheet by hand first."); return; }
+    const byId = Object.fromEntries(conditions.map((c) => [c.id, c]));
+    let saved = 0;
+    for (const key of keys) {
+      try {
+        if (reason === "manual") setCommitMsg(`Saving training data… ${saved + 1} of ${keys.length} sheets`);
+        const g = await sheetGeometry(key);
+        if (!g.segs?.length) continue;
+        const spans = await ensureTextSpans(key).catch(() => []);
+        const sh = shapes.filter((x) => x.sheet_id === key && x.verts_norm?.length >= 2).map((x) => {
+          const c = byId[x.condition_id] || {};
+          return { id: x.id, measure_role: x.measure_role, condition: c.finish_tag || "", category: c.category || "", measure: c.measure || "",
+            thickness_in: c.thickness_in ?? null, height_ft: x.height_ft ?? c.height_ft ?? null, verts_norm: x.verts_norm, holes: x.verts_norm_holes || [],
+            origin: x.origin || x.source || null, label: x.label || "" };
+        });
+        await vanguardApi("POST", `/api/projects/${encodeURIComponent(store.projectId)}/training/sheet`, { json: {
+          key, reason, sheet: labelFor({ key }) || key, w: g.w, h: g.h, upp: uppFor(key) || null, rotation: rotationOf(key) || 0,
+          segs: packSegs(g.segs, g.w, g.h), seg_count: g.segs.length >> 2,
+          text: (spans || []).slice(0, 4000).map((t) => [t.str, +(t.x0 / g.w).toFixed(5), +(t.y0 / g.h).toFixed(5), +(t.x1 / g.w).toFixed(5), +(t.y1 / g.h).toFixed(5)]),
+          shapes: sh,
+        } });
+        saved++;
+      } catch { /* a sheet that can't be read is skipped */ }
+    }
+    if (reason === "manual" || saved) setCommitMsg(`Saved ${saved} sheet${saved === 1 ? "" : "s"} of hand takeoffs as training data.`);
+  }
+
+  // Tools → Beta → Score: Find walls and Ceiling grid run on each sheet traced
+  // by hand, and come out as "found X% of what you traced, Y% extra". The hand
+  // takeoffs are the answer key: takeoffs the finders made are left out of it.
+  const [finderScore, setFinderScore] = useState(null);   // { busy, rows: [{ key, sheet, walls, ceilings, note }] }
+  async function runFinderScore() {
+    const byId = Object.fromEntries(conditions.map((c) => [c.id, c]));
+    const byHand = (x) => !/^(find_walls|ceiling_grid|door_opening)/.test(x.origin?.method || "");
+    const keys = handSheets().filter((k) => uppFor(k));
+    if (!keys.length) { setCommitMsg("Score: trace some walls or ceilings by hand on a sheet with its scale set first."); return; }
+    setFinderScore({ busy: `Scoring 1 of ${keys.length} sheets…`, rows: [] });
+    const rows = [];
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i], upp = uppFor(key), ppf = 1 / upp;
+      setFinderScore({ busy: `Scoring ${i + 1} of ${keys.length}: ${labelFor({ key }) || key}…`, rows: [...rows] });
+      await new Promise((r) => setTimeout(r, 20));
+      const row = { key, sheet: labelFor({ key }) || key, walls: null, ceilings: null, note: "" };
+      try {
+        const g = await sheetGeometry(key);
+        if (!g.segs?.length) { row.note = "No CAD linework on this sheet (a scan?) — the finders can't run."; rows.push(row); continue; }
+        const px = (vn) => vn.map(([x, y]) => [x * g.w, y * g.h]);
+        const mine = shapes.filter((x) => x.sheet_id === key && byHand(x) && x.verts_norm?.length >= 2);
+        const wallsHand = mine.filter((x) => byId[x.condition_id]?.measure === "wall" && (x.measure_role === "linear" || x.measure_role === "surface_area"));
+        const ceilHand = mine.filter((x) => x.measure_role === "floor_area" && isCeilingCond(byId[x.condition_id]));
+        // the same clean-up the finders use by default
+        let labels = null;
+        try { labels = cleanupSheet({ segs: g.segs, meta: g.meta, w: g.w, h: g.h, pxPerFt: ppf }).labels; } catch { labels = null; }
+        const cleaned = labels ? keptInputs(labels, new Set(CLEAN_GROUPS.map((c) => c.key)), g.segs, g.meta, g.width, g.lum) : null;
+        const segs = cleaned && cleaned.kept > 200 ? cleaned.segs : g.segs;
+        if (wallsHand.length) {
+          const texts = await ensureTextSpans(key).catch(() => []);
+          const res = findWalls({ segs, meta: cleaned?.meta || g.meta, width: cleaned?.width || g.width, lum: cleaned?.lum || g.lum, texts, pxPerFt: ppf, tags: conditions.map((c) => c.finish_tag).filter(Boolean) });
+          const found = res.walls.filter((w) => !w.existing).map((w) => [w.a[0], w.a[1], w.b[0], w.b[1]]);
+          row.walls = scoreWalls(wallsHand.flatMap((x) => piecesOf(px(x.verts_norm))), found, ppf);
+        }
+        if (ceilHand.length) {
+          const res = await findGridRooms({ segs, w: g.w, h: g.h, pxPerFt: ppf });
+          row.ceilings = scoreAreas(ceilHand.map((x) => ({ ring: px(x.verts_norm), holes: (x.verts_norm_holes || []).map(px) })), res.rooms.map((r) => ({ ring: r.ring, holes: r.holes })), ppf);
+        }
+        if (!row.walls && !row.ceilings) row.note = "No hand-traced walls or ceilings on this sheet.";
+      } catch (err) { row.note = `Couldn't score this sheet (${err?.message || err}).`; }
+      rows.push(row);
+    }
+    setFinderScore({ busy: "", rows, at: Date.now() });
+  }
+
   // the room numbers written inside an outline (boxed "502", "505A"): a found
   // room holding two or more has leaked through an opening into its neighbour
   function roomNumbersIn(spans, ring) {
@@ -11376,6 +11483,12 @@ export default function TakeoffCanvas() {
         { id: "props", icon: "sliders", label: "Assembly properties…", disabled: !aCond, onSelect: () => setWorkspaceDetailsOpen((v) => !v) },
         "divider",
         ...draftItems,
+        "divider",
+        { section: "Beta — still being tuned" },
+        { id: "findwalls", icon: "surface", label: "Find walls", onSelect: () => runFindWalls(), title: "Reads wall runs from this sheet's lines and suggests wall takeoffs by tag. Check everything it suggests." },
+        { id: "ceilgrid", icon: "ceilingGrid", label: "Ceiling grid", onSelect: () => runCeilingGrid(), title: "Lays out each lay-in ceiling room by room. Check every room." },
+        { id: "score", icon: "spark", label: "Score them against this project…", onSelect: () => runFinderScore(), title: "Runs Find walls and Ceiling grid on the sheets you've traced by hand here and reports how close they come" },
+        { id: "train", icon: "spark", label: "Save as training data", onSelect: () => saveTrainingSnapshot("manual"), title: "Stores this project's hand takeoffs with the drawings' lines, for tuning the finders (also saved when a proposal is printed or exported)" },
       ]}
     />
   );
@@ -11529,8 +11642,10 @@ export default function TakeoffCanvas() {
         aids={<>
           {/* the core steps of a takeoff, in order; the rest is under Tools */}
           <button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="Read schedule — the wall and ceiling schedules in this project's drawings become this project's assemblies"><Icon name="spark" size={15} />Read schedule</button>
-          <button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls (beta) — read the wall runs from this sheet's lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls<span className="calm-beta">Beta</span></button>
-          <button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button>
+          {/* Find walls and Ceiling grid are paused (Tools → Beta) until they score
+              well against hand takeoffs; shown here only while one is running */}
+          {(wallFind || wallGuide || wallSetup) && <button type="button" aria-pressed onClick={() => { setWallFind(null); setWallGuide(null); setWallSetup(null); }} title="Close Find walls"><Icon name="surface" size={15} />Find walls<span className="calm-beta">Beta</span></button>}
+          {ceilGrid && <button type="button" aria-pressed onClick={() => setCeilGrid(null)} title="Close Ceiling grid"><Icon name="ceilingGrid" size={15} />Ceiling grid<span className="calm-beta">Beta</span></button>}
           <span className="calm-separator" />
           {toolsMenu}
           {!simple && annotations.control}
@@ -11988,8 +12103,8 @@ export default function TakeoffCanvas() {
            {simpleTile("symbol", "symbol", "Auto count", "Auto count — box one symbol, the app counts every match", "Y")}
            <span className="vg-rail-group">AI tools</span>
            {simpleTile("readschedule", "spark", "Read schedule", "Read schedule — finds the wall schedule in this project's drawings; the AI turns it into this project's assemblies", null, () => openReadSchedule(), { armed: schedOpen })}
-           {simpleTile("findwalls", "surface", "Find walls (beta)", "Find walls (beta) — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
-           {simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
+           {(wallFind || wallGuide || wallSetup) && simpleTile("findwalls", "surface", "Find walls (beta)", "Find walls (beta) — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
+           {ceilGrid && simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
            <span className="vg-rail-group">Adjust</span>
            {simpleTile("deduct", "deduct", "Cut out", "Cut out — remove an opening from an area", "D", null, { tint: "var(--c-danger)" })}
            {simpleTile("calibrate", "calibrate", "Set scale", "Set scale — click two points of a known dimension", null)}
@@ -14716,9 +14831,51 @@ export default function TakeoffCanvas() {
           onClose={() => setAiChatOpen(false)}
         />
       )}
+      {finderScore && (() => {
+        const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
+        const tw = totalScore(finderScore.rows.map((r) => r.walls), "walls"), tc = totalScore(finderScore.rows.map((r) => r.ceilings), "ceilings");
+        const verdict = (t) => (t.found == null ? "" : t.found >= 0.9 && t.extra <= 0.1 ? "close to ready" : t.found >= 0.75 ? "getting there" : "not ready");
+        return (
+          <div className="vp-overlay" role="dialog" aria-label="Finder score" onMouseDown={(e) => { if (e.target === e.currentTarget && !finderScore.busy) setFinderScore(null); }}
+            style={{ position: "fixed", inset: 0, zIndex: 70, background: "rgba(16,24,40,.35)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ background: "#fff", borderRadius: 12, padding: "18px 22px", width: "min(760px, 94vw)", maxHeight: "86vh", overflowY: "auto", fontFamily: "var(--f-body)", color: "#1C2430", boxShadow: "0 12px 40px rgba(16,24,40,.25)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <h2 style={{ margin: 0, fontSize: 19 }}>How close are the finders?</h2>
+                <span style={{ flex: 1 }} />
+                <button onClick={() => setFinderScore(null)} disabled={!!finderScore.busy} style={{ border: "none", background: "none", fontSize: 24, cursor: "pointer", color: "#5E6878" }} aria-label="Close">×</button>
+              </div>
+              <p style={{ color: "#5E6878", margin: "4px 0 12px", fontSize: 13.5 }}>Find walls and Ceiling grid run on each sheet you traced by hand in this project, and are compared with your takeoffs. <b>Found</b> = how much of what you traced they found. <b>Extra</b> = how much of what they suggested matches nothing you traced. Ready to switch back on: about 90% found and 10% extra or less, on several projects.</p>
+              {finderScore.busy ? <p style={{ fontWeight: 600 }}>⏳ {finderScore.busy}</p> : (<>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, margin: "4px 0 14px" }}>
+                  {[["Find walls", tw, "ft", "walls"], ["Ceiling grid", tc, "sf", "ceilings"]].map(([name, t, u]) => (
+                    <div key={name} style={{ border: "1px solid #DDE2EA", borderRadius: 10, padding: "10px 14px" }}>
+                      <div style={{ fontWeight: 700 }}>{name}</div>
+                      {t.found == null ? <div style={{ color: "#5E6878", fontSize: 13 }}>Nothing traced by hand to compare.</div> : (<>
+                        <div style={{ fontSize: 26, fontWeight: 700, margin: "2px 0" }}>{pct(t.found)} <span style={{ fontSize: 14, fontWeight: 500, color: "#5E6878" }}>found · {pct(t.extra)} extra</span></div>
+                        <div style={{ fontSize: 12.5, color: "#5E6878" }}>{Math.round(t.traced).toLocaleString()} {u} traced on {t.sheets} sheet{t.sheets === 1 ? "" : "s"} · {verdict(t)}</div>
+                      </>)}
+                    </div>
+                  ))}
+                </div>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                  <thead><tr style={{ textAlign: "left", color: "#5E6878" }}><th style={{ padding: "4px 6px" }}>Sheet</th><th>Walls found / extra</th><th>Ceilings found / extra</th></tr></thead>
+                  <tbody>{finderScore.rows.map((r) => (
+                    <tr key={r.key} style={{ borderTop: "1px solid #EEF1F5" }}>
+                      <td style={{ padding: "6px" }}>{r.sheet}{r.note && <div style={{ color: "#5E6878", fontSize: 12 }}>{r.note}</div>}</td>
+                      <td>{r.walls ? `${pct(r.walls.found)} / ${pct(r.walls.extra)}` : "—"}<div style={{ color: "#5E6878", fontSize: 11.5 }}>{r.walls ? `${Math.round(r.walls.tracedFt)} ft traced` : ""}</div></td>
+                      <td>{r.ceilings ? `${pct(r.ceilings.found)} / ${pct(r.ceilings.extra)}` : "—"}<div style={{ color: "#5E6878", fontSize: 11.5 }}>{r.ceilings ? `${Math.round(r.ceilings.tracedSf)} sf traced` : ""}</div></td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </>)}
+            </div>
+          </div>
+        );
+      })()}
       {proposalOpen && store.projectId && (
         <ProposalPage projectId={store.projectId} projectName={projectName} clientInfo={clientInfo}
-          conditions={conditions} shapes={shapes} onClose={() => setProposalOpen(false)} />
+          conditions={conditions} shapes={shapes} onClose={() => setProposalOpen(false)}
+          onExport={() => saveTrainingSnapshot("proposal")} />
       )}
       {projAsmOpen && !showReport && (
         <ProjectAssemblies

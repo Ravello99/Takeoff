@@ -532,3 +532,24 @@ class MigrationTest(unittest.TestCase):
             server.REQ_CTX.industry = ""
             self.assertEqual(c.execute("SELECT industry FROM ai_log").fetchone()["industry"], "commercial")
             c.close()
+
+
+def _test_training_sheet_saved_and_counted(self):
+    import gzip
+    admin = Client(self.port)
+    admin.req("POST", "/api/setup", {"name": "A", "email": "tr@v.ca", "password": "correct horse"})
+    s, pr, _ = admin.req("POST", "/api/projects", {"name": "Terralux", "industry": "multi_family"})
+    self.assertEqual(s, 200)
+    s, _, _ = admin.req("POST", f"/api/projects/{pr['id']}/training/sheet",
+                        {"key": "a.pdf#3", "w": 100, "h": 80, "upp": 0.1, "segs": "AAAA", "shapes": [{"measure_role": "wall", "verts_norm": [[0, 0], [1, 1]]}]})
+    self.assertEqual(s, 200)
+    self.assertEqual(admin.req("POST", f"/api/projects/{pr['id']}/training/sheet", {"key": "x"})[0], 400)
+    s, summ, _ = admin.req("GET", "/api/training/summary")
+    self.assertEqual((summ["projects"], summ["sheets"], summ["by_industry"]), (1, 1, {"multi_family": 1}))
+    f = next((Path(self.tmp.name) / "data" / "training" / pr["id"]).glob("*.json.gz"))
+    with gzip.open(f, "rt") as fh:
+        rec = json.load(fh)
+    self.assertEqual((rec["industry"], rec["project"]), ("multi_family", "Terralux"))
+
+
+ServerTest.test_training_sheet_saved_and_counted = _test_training_sheet_saved_and_counted

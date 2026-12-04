@@ -8,7 +8,7 @@ import { conditionTotals } from "../../lib/totals.js";
 import { newProposal, proposalTotal, proposalHtml, proposalText, costFromTakeoff, scopeFromTakeoff, money, SECTION_TITLES } from "../../lib/proposal.js";
 import "../../styles/proposal.css";
 
-export default function ProposalPage({ projectId, projectName, clientInfo = {}, conditions, shapes, onClose }) {
+export default function ProposalPage({ projectId, projectName, clientInfo = {}, conditions, shapes, onClose, onExport = null }) {
   const [p, setP] = useState(null);
   const [company, setCompany] = useState({});
   const [status, setStatus] = useState("");
@@ -54,9 +54,11 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
     if (!window.confirm("Replace the work scope with a fresh one from the takeoff? Your edits to the scope are lost.")) return;
     save({ ...p, sections: scopeFromTakeoff(conditions, rows, { quantities: withQty }) });
   };
+  // a proposal going out = a finished takeoff: its sheets are saved as training data
+  const exported = () => { try { onExport?.(); } catch { /* never blocks the export */ } };
   const print = () => {
     const w = frame.current?.contentWindow;
-    if (w) { w.focus(); w.print(); }
+    if (w) { w.focus(); w.print(); exported(); }
   };
   const download = (name, text, type) => {
     const a = document.createElement("a");
@@ -64,6 +66,7 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
     a.download = name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    exported();
   };
   const base = (p.project || projectName || "proposal").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "_") || "proposal";
 
@@ -75,7 +78,7 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
           <p className="pp-muted">Built from this takeoff — edit anything, then print or save it. {status && <span className="pp-status">{status}</span>}</p>
         </div>
         <div className="pp-actions">
-          <button className="pp-btn" onClick={() => navigator.clipboard?.writeText(proposalText(p, total, company)).then(() => setStatus("Copied as text"))}>Copy text</button>
+          <button className="pp-btn" onClick={() => navigator.clipboard?.writeText(proposalText(p, total, company)).then(() => { setStatus("Copied as text"); exported(); })}>Copy text</button>
           <button className="pp-btn" onClick={() => download(`${base}_proposal.doc`, html, "application/msword")} title="Opens in Microsoft Word">Word</button>
           <button className="pp-btn pp-primary" onClick={print}>Print / Save as PDF</button>
           <button className="pp-x" onClick={onClose} aria-label="Close proposal">×</button>
