@@ -14834,15 +14834,16 @@ export default function TakeoffCanvas() {
           </div>
         );
       })()}
-      <footer className="ink-panel ticks"
-        style={{ height: "var(--status-h)", flex: "0 0 auto", display: "flex", alignItems: "center", gap: 12, padding: "0 14px", fontFamily: "var(--f-mono)", fontSize: "var(--fs-xs)", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none" }}>
-        <span style={{ color: "var(--status-acc)", textShadow: "var(--glow)" }}>{(simple && TOOL_FRIENDLY[tool]) || TOOL_VERB[tool] || tool}</span>
-        <span style={{ opacity: 0.25 }} aria-hidden="true">|</span>
-        <span ref={statusCoordRef} aria-hidden="true" style={{ minWidth: 150 }} />
-        <span style={{ opacity: 0.25 }} aria-hidden="true">|</span>
-        <span>{scaleFace}</span>
+      {/* the status bar: white with dark text so the prompts it shows are easy to read */}
+      <footer data-status-bar=""
+        style={{ minHeight: "var(--status-h)", flex: "0 0 auto", display: "flex", alignItems: "center", gap: 12, padding: "4px 14px", background: "#fff", color: "#1C2430", borderTop: "1px solid #DDE2EA", fontFamily: "var(--f-body)", fontSize: 13, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", overflow: "hidden", userSelect: "none" }}>
+        <span style={{ color: "#0B2556", fontWeight: 700, textTransform: "capitalize" }}>{(simple && TOOL_FRIENDLY[tool]) || TOOL_VERB[tool] || tool}</span>
+        <span style={{ color: "#C5CCD6" }} aria-hidden="true">|</span>
+        <span ref={statusCoordRef} aria-hidden="true" style={{ minWidth: 150, color: "#5E6878", fontFamily: "var(--f-mono)", fontSize: 12 }} />
+        <span style={{ color: "#C5CCD6" }} aria-hidden="true">|</span>
+        <span style={{ color: "#5E6878" }}>{scaleFace}</span>
         {commitMsg && (
-          <span title={commitMsg} style={{ marginLeft: 8, color: isDangerMsg(commitMsg) ? "var(--c-danger)" : "var(--c-positive)", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+          <span title={commitMsg} style={{ marginLeft: 8, color: isDangerMsg(commitMsg) ? "#B42318" : "#14532D", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, whiteSpace: "normal", lineHeight: 1.3, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", userSelect: "text" }}>
             {commitMsg}
           </span>
         )}
@@ -14855,9 +14856,9 @@ export default function TakeoffCanvas() {
             <button type="button" className="btn-ghost" onClick={cancelImportRead} style={{ padding: "var(--sp-1) var(--sp-2)" }}>Cancel</button>
           </>)}
         </span>
-        <span style={{ marginLeft: "auto", display: "flex", gap: 12, opacity: 0.75 }} aria-live="polite">
-          <span>{shapes.filter((s) => panelKeySet.has(s.sheet_id)).length} shapes</span>
-          <span>{cloudMode ? "drive" : "local"}{saveState === "saving" ? " · saving…" : saveState === "saved" ? " · saved" : ""}</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 12, color: "#5E6878" }} aria-live="polite">
+          <span>{shapes.filter((s) => panelKeySet.has(s.sheet_id)).length} takeoffs</span>
+          <span>{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : ""}</span>
         </span>
       </footer>
       {/* BYO-key AI settings — the single config surface for the ai.js seam
