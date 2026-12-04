@@ -180,8 +180,11 @@ def cmd_fbm_setup(args) -> None:
     (home / ".gitignore").write_text("*\n")
     if not (home / "package.json").exists():
         (home / "package.json").write_text('{"private": true, "name": "vanguard-fbm", "version": "1.0.0"}\n')
-    log("Installing Playwright (the browser driver)...")
-    run([npm, "install", "--no-audit", "--no-fund", "playwright@1"], cwd=home)
+    # 1.64 is the last Playwright with Ubuntu 20.04 support (1.65 dropped it);
+    # FBM_PLAYWRIGHT=1 picks the newest on a newer server
+    version = os.environ.get("FBM_PLAYWRIGHT", "1.64")
+    log(f"Installing Playwright {version} (the browser driver)...")
+    run([npm, "install", "--no-audit", "--no-fund", f"playwright@{version}"], cwd=home)
     log("Downloading Chromium and the system libraries it needs...")
     cmd = [str(home / "node_modules" / ".bin" / "playwright"), "install", "chromium"]
     if hasattr(os, "geteuid") and os.geteuid() == 0:
