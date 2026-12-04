@@ -1,9 +1,11 @@
-// Project Assemblies — this project's own assemblies, and the inputs that drive
+// Estimate details (was "Project Assemblies") — the detailed side of the
+// takeoff, kept off the main screen: this project's own assemblies, and the inputs that drive
 // their materials, edited in one table: wall height, how high the drywall goes
 // (to deck, ceiling + 1', or a set height — fire-rated walls always to deck),
 // sides boarded, layers per side, insulation and its height, waste.
 // Changes apply to this project only; the company's pre-made set is untouched.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { ConditionAppearanceEditor } from "../TakeoffsPanel.jsx";
 import { conditionTotals } from "../../lib/totals.js";
 import { wallHeights, sidesBase, INSUL_TYPES, LAYER_OPTIONS, STUD_OC_OPTIONS } from "../../lib/assembly.js";
 import { categoryOf } from "../../lib/categories.js";
@@ -22,10 +24,17 @@ const numOrNull = (raw) => (raw === "" || raw == null ? null : Math.max(0, parse
 const sidesOf = (c) => c.board_sides ?? (sidesBase((c.materials || []).find((m) => m.scale === "layers")) || 2);
 const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || "");
 
-export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetWallHeight, onApplyTemplate, onMeasure, onClose, onLinkPrices, unpricedCount = 0 }) {
-  const [scope, setScope] = useState("used");          // "used" | "all"
+export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetParam, onSetWallHeight, onApplyTemplate, onMeasure, onClose, onLinkPrices, unpricedCount = 0,
+  focusId = null, units = "imperial", conditionColumns = [] }) {
+  const [scope, setScope] = useState(() => (focusId && !usedCondIds.has(focusId) ? "all" : "used"));   // "used" | "all"
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(() => new Set());   // rows showing their materials
+  const [open, setOpen] = useState(() => new Set(focusId ? [focusId] : []));   // rows showing their details
+  // opened from a takeoff card: that assembly, expanded and in view
+  useEffect(() => {
+    if (!focusId) return;
+    const t = setTimeout(() => document.querySelector(`[data-pa-row="${CSS.escape(focusId)}"]`)?.scrollIntoView({ block: "center" }), 50);
+    return () => clearTimeout(t);
+  }, [focusId]);
   const [adding, setAdding] = useState(false);
   const totals = useMemo(() => new Map(conditionTotals(conditions, shapes).map((t) => [t.id, t])), [conditions, shapes]);
   const usedCount = conditions.filter((c) => usedCondIds.has(c.id)).length;
@@ -51,7 +60,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
 
   const head = (c, t) => (
     <td className="pa-name">
-      <button className="pa-expand" onClick={() => toggle(c.id)} aria-expanded={open.has(c.id)} title="Show the materials this orders">{open.has(c.id) ? "▾" : "▸"}</button>
+      <button className="pa-expand" onClick={() => toggle(c.id)} aria-expanded={open.has(c.id)} title="Show all its settings and the materials it orders">{open.has(c.id) ? "▾" : "▸"}</button>
       <span className="pa-swatch" style={{ background: c.color || "#888" }} />
       <span className="pa-tag">
         <b>{c.finish_tag}</b>
@@ -88,6 +97,15 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
   );
   const materialsRow = (c, t, span) => open.has(c.id) && (
     <tr className="pa-mats" key={c.id + "-m"}><td colSpan={span}>
+      {onSetParam && (
+        <div className="pa-props">
+          <div className="pa-vars-head">Assembly settings <span className="pa-muted">— name, colour and line style, layers, stud spacing, thickness, rise/drop, roll goods and product spec</span></div>
+          <ConditionAppearanceEditor cond={c} onUpdateCond={(patch) => onUpdate(c.id, patch)} onSetCondParam={(f, v) => onSetParam(c.id, f, v)}
+            onAssignAttr={(colId, v) => { const attrs = { ...c.attrs }; if (v) attrs[colId] = v; else delete attrs[colId]; onUpdate(c.id, { attrs }); }}
+            conditionColumns={conditionColumns} layout="row" units={units} />
+        </div>
+      )}
+      <div className="pa-vars-head">Materials</div>
       {!t?.materials?.length ? <span className="pa-muted">No materials on this assembly — add them in the Takeoffs panel (Materials).</span> : (
         <table><tbody>
           {t.materials.filter((m) => m.kind !== "labor").map((m, k) => (
@@ -100,13 +118,13 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
   );
 
   return (
-    <div className="pa-root" role="dialog" aria-label="Project assemblies">
+    <div className="pa-root" role="dialog" aria-label="Estimate details">
       <header className="pa-head">
         <div>
-          <h2>Assemblies <span className="pa-muted">· this project</span></h2>
-          <p className="pa-muted">Set how each assembly is built here — the materials follow. Pre-made assemblies on the main page aren't changed.</p>
+          <h2>Estimate details <span className="pa-muted">· this project</span></h2>
+          <p className="pa-muted">Everything behind the takeoff, to check before the proposal: how each assembly is built (heights, layers, sides, insulation, studs, waste), its conditions, style and spec, and the materials it orders. Open a row (▸) for all of it.</p>
         </div>
-        <button className="pa-close" onClick={onClose} aria-label="Close assemblies">×</button>
+        <button className="pa-close" onClick={onClose} aria-label="Close estimate details">×</button>
       </header>
       <div className="pa-bar">
         <div className="pa-seg" role="tablist">
@@ -116,10 +134,10 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
         <input className="pa-search" placeholder="Find an assembly…" value={query} onChange={(e) => setQuery(e.target.value)} />
         {onLinkPrices && <button className="pa-btn" onClick={onLinkPrices} title="Match every material line to the price list">Link prices{unpricedCount > 0 && <span style={{ marginLeft: 6, color: "#a3401f" }}>· {unpricedCount} unpriced</span>}</button>}
         <div className="pa-add">
-          <button className="pa-btn" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>+ Add from pre-made</button>
+          <button className="pa-btn" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>+ Add from library</button>
           {adding && (
             <div className="pa-add-menu">
-              {templates.length === 0 && <p className="pa-muted">No pre-made assemblies yet.</p>}
+              {templates.length === 0 && <p className="pa-muted">The company library is empty — assemblies come from Read schedule.</p>}
               {templates.map((t, i) => (
                 <button key={i} onClick={() => { onApplyTemplate(t); setAdding(false); setScope("all"); }}>
                   <span className="pa-swatch" style={{ background: t.color || "#888" }} /><b>{t.finish_tag}</b><small>{t.spec?.description || ""}</small>
@@ -150,7 +168,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
                     const hh = wallHeights(c, c.height_ft);
                     const to = c.fire_rated ? "deck" : (c.board_to || "deck");
                     return [
-                      <tr key={c.id}>
+                      <tr key={c.id} data-pa-row={c.id}>
                         {head(c, t)}
                         <td className="pa-r pa-num">{t?.lf ? `${n1(t.lf)} LF` : "—"}<small>{t?.wall_sf ? `${n0(t.wall_sf)} SF` : ""}</small></td>
                         <td><input className="pa-in" type="number" min="0" step="0.5" value={c.height_ft ?? ""} onChange={(e) => onSetWallHeight(c.id, numOrNull(e.target.value))} title="Framing height, floor to deck — every wall on this assembly changes" /><span className="pa-unit">ft</span></td>
@@ -198,7 +216,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
                     const t = totals.get(c.id);
                     const qty = t ? (t.total_sf ? `${n0(t.total_sf)} SF` : t.lf ? `${n1(t.lf)} LF` : t.ea ? `${t.ea} EA` : "—") : "—";
                     return [
-                      <tr key={c.id}>
+                      <tr key={c.id} data-pa-row={c.id}>
                         {head(c, t)}
                         <td className="pa-r pa-num">{qty}{t?.lf && t?.total_sf ? <small>{n1(t.lf)} LF</small> : null}</td>
                         <td>{c.measure === "area" || c.measure === "line"

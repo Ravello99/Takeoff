@@ -412,7 +412,49 @@ function AddValueInput({ onAdd }) {
 // the docked panel AND the restored top-bar band render the SAME editor (one
 // source of truth, like the app's single activateCondition path). Owns only its
 // hatch-popover open state; everything else flows through the passed handlers.
-export function ConditionAppearanceEditor({ cond: c, onUpdateCond, onSetCondParam, onAssignAttr, conditionColumns = [], layout = "stack", units = "imperial", rollInfo = null }) {
+// compact: the takeoff side panel's card — name, quantity, colour, height and
+// waste only; everything else is on the Estimate details page (onOpenDetails).
+function CompactConditionEditor({ cond: c, onUpdateCond, onSetCondParam, units, onOpenDetails }) {
+  const lbl = { color: "var(--ink-muted)", minWidth: 46 };
+  return (
+    <div style={{ padding: "6px 12px 10px", display: "flex", flexDirection: "column", gap: 8, fontSize: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <input name="condition-finish-tag" value={c.finish_tag} onChange={(e) => onUpdateCond({ finish_tag: e.target.value })}
+          title="Rename this assembly — match the wall / ceiling tag on the drawings"
+          style={{ width: 96, padding: "4px 6px", border: "1px solid var(--ink-faint)", fontFamily: "var(--f-mono)", fontWeight: 700, fontSize: 12.5, color: "var(--ink)" }} />
+        <MultiplierField value={c.multiplier || 1} onChange={(n) => onUpdateCond({ multiplier: n })} />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+        <span style={lbl}>Colour</span>
+        {PALETTE.map((p) => <button key={p} title={p} onClick={() => onUpdateCond({ color: p, fill: p })}
+          style={{ width: 18, height: 18, borderRadius: 4, background: p, border: c.color === p ? "2px solid var(--ink)" : "1px solid var(--ink-faint)", padding: 0, cursor: "pointer" }} />)}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }} title={`Height (${heightUnit(units)}) — the default for new wall traces (SF = LF × height)`}>
+          <span style={lbl}>Height</span>
+          <DimParamInput name="condition-height-ft" internal={c.height_ft} units={units} kind="height" width={58} onCommit={(v) => onSetCondParam("height_ft", v)} />
+        </span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }} title="Waste % added on top of the measured SF/LF in the report">
+          <span style={{ color: "var(--ink-muted)" }}>Waste</span>
+          <input name="condition-waste-pct" type="number" min="0" step="1" value={c.waste_pct ?? 0}
+            onChange={(e) => onUpdateCond({ waste_pct: Math.max(0, parseFloat(e.target.value) || 0) })}
+            style={{ width: 52, padding: "4px 5px", border: "1px solid var(--ink-faint)", fontSize: 12 }} />
+          <span style={{ color: "var(--ink-muted)" }}>%</span>
+        </span>
+      </div>
+      {onOpenDetails && <button type="button" onClick={onOpenDetails} className="btn-ghost"
+        style={{ alignSelf: "flex-start", padding: "3px 0", fontSize: 12, color: "var(--cobalt)", border: "none", background: "none", cursor: "pointer" }}>
+        Layers, studs, style, spec… → Estimate details</button>}
+    </div>
+  );
+}
+
+export function ConditionAppearanceEditor({ cond: c, onUpdateCond, onSetCondParam, onAssignAttr, conditionColumns = [], layout = "stack", units = "imperial", rollInfo = null, compact = false, onOpenDetails = null }) {
+  if (compact) return <CompactConditionEditor cond={c} onUpdateCond={onUpdateCond} onSetCondParam={onSetCondParam} units={units} onOpenDetails={onOpenDetails} />;
+  return <FullConditionEditor cond={c} onUpdateCond={onUpdateCond} onSetCondParam={onSetCondParam} onAssignAttr={onAssignAttr} conditionColumns={conditionColumns} layout={layout} units={units} rollInfo={rollInfo} />;
+}
+
+function FullConditionEditor({ cond: c, onUpdateCond, onSetCondParam, onAssignAttr, conditionColumns = [], layout = "stack", units = "imperial", rollInfo = null }) {
   const [hatchOpen, setHatchOpen] = useState(false);
   const simple = useSimpleMode();   // Vanguard simple mode hides styling extras
   const activeColor = c.color || "#c96442";
@@ -865,6 +907,7 @@ function TakeoffsPanel({
   onAddMaterial, onUpdateMaterial, onRemoveMaterial,
   onDuplicateCondition, onSplitCondition, onFollowFamilyRow, onRestoreDroppedRow,
   onDeriveTransitions, onLocateTransition,
+  onOpenDetails = null,   // Vanguard: the card stays short; the rest is on the Estimate details page
   onBulkWaste, onBulkColor, onBulkDelete,
   onSaveTemplate, onApplyTemplate, onRenameTemplate, onDeleteTemplate,
   onAttachLibMaterial, onPromoteMaterial, onRevertMatField, matFieldOverridden,
@@ -1223,7 +1266,8 @@ function TakeoffsPanel({
             </div>
           );
         })()}
-        {on && <ConditionAppearanceEditor cond={c} onUpdateCond={onUpdateCond} onSetCondParam={onSetCondParam} onAssignAttr={onAssignAttr} conditionColumns={conditionColumns} units={units} rollInfo={rollByCond?.get(c.id) || null} />}
+        {on && <ConditionAppearanceEditor cond={c} onUpdateCond={onUpdateCond} onSetCondParam={onSetCondParam} onAssignAttr={onAssignAttr} conditionColumns={conditionColumns} units={units} rollInfo={rollByCond?.get(c.id) || null}
+          compact={!!onOpenDetails} onOpenDetails={onOpenDetails ? () => onOpenDetails(c.id) : null} />}
         {on && !simple && onDeriveTransitions && <TransitionsAction cond={c} sources={transitionSources} draft={transDraft} setDraft={setTransDraft}
           result={transResult} setResult={setTransResult} onDerive={onDeriveTransitions} onLocate2={onLocateTransition} />}
         {matOn && (

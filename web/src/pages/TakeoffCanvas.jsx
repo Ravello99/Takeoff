@@ -440,6 +440,7 @@ export default function TakeoffCanvas() {
   const [aiEnabled, setAiEnabled] = useState(false);
   const schedCacheRef = useRef(new Map());   // sheet key → { label, score, text, heading } — a page is searched once per session
   const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Assemblies page
+  const [projAsmFocus, setProjAsmFocus] = useState(null); // the assembly the Estimate details page opens on (from a takeoff card)
   const [aiChatOpen, setAiChatOpen] = useState(false);     // Ask AI — the project chat
   const [ceilGrid, setCeilGrid] = useState(null);       // AI tools → Ceiling grid: { key, upp, rooms: [{ id, label, tag, tile, polyFt, polyPx, theta, mode, detected, note, holes }], reuse, sel }
   const [wallFind, setWallFind] = useState(null);       // Find walls review: { key, walls, map: tag → condition id | "", off: Set<wall id> }
@@ -10497,16 +10498,17 @@ export default function TakeoffCanvas() {
   };
   // Height/Thickness are LIVE parameters: changing them re-flows
   // every dependent shape on this condition — wall SF tracks the tile height.
-  const setCondParam = (field, raw) => {
+  const setCondParam = (field, raw) => setCondParamById(activeCond, field, raw);
+  const setCondParamById = (condId, field, raw) => {
     const v = raw === "" ? null : Math.max(0, parseFloat(raw) || 0);
-    updateCond({ [field]: v });
+    updateCondById(condId, { [field]: v });
     setShapes((ss) => ss.map((s) => {
       // height: existing walls KEEP their drawn height (the condition H only
       // seeds new traces — Michael: 4-ft wainscot stays 4 ft when the next
       // wall goes full height). Thickness, rise and drop (#441) re-flow
       // linears live: they are the condition's defaults for its runs, and a
       // run that carries its own rise/drop keeps it (computeShapeMetrics).
-      if (s.condition_id !== activeCond) return s;
+      if (s.condition_id !== condId) return s;
       if (!((field === "thickness_in" || field === "rise_ft" || field === "drop_ft") && s.measure_role === "linear")) return s;
       const sp = panelByKey(s.sheet_id);
       const u = uppFor(s.sheet_id) || 0;
@@ -11333,13 +11335,7 @@ export default function TakeoffCanvas() {
   // (DrawStylePicker, the ⋯-menu row form, is no longer mounted; its StylePreview is.)
   const curvable = CURVABLE.has(tool);
   const activeDrawStyle = DRAW_STYLES[drawStyleId] || DRAW_STYLES[DRAW_STYLE_IDS[0]];
-  const draftMenu = (
-    <ToolMenu
-      title={`Draft — drawing style (${activeDrawStyle.label}), outline while drawing, straight or curve`}
-      onOpenChange={onMenuDepth}
-      faceStyle={{ padding: "4px 6px" }}
-      face={<><StylePreview t={activeDrawStyle} w={26} h={16} />{workspaceLayout && <span>Draft</span>}</>}
-      items={[
+  const draftItems = [
         { section: "Drawing style" },
         ...DRAW_STYLE_IDS.map((id) => {
           const t = DRAW_STYLES[id];
@@ -11365,6 +11361,32 @@ export default function TakeoffCanvas() {
         { id: "curve", checked: curveMode, stayOpen: true, disabled: !curvable, icon: "curve", label: "Curve", shortcut: "Q", onSelect: () => setCurveMode(true),
           title: "Curve takes two clicks — one anywhere ON the bow, then its far end — and lays the unique circle through those and the vertex you were on, so it sits on a radius wall instead of near it. Q flips it once a trace is going; ⌥-click places the OTHER kind for one point." },
         { note: curvable ? "Switch as often as you like inside one measurement." : "Arm Area, Line, Cut Out or Surface Area to bend a trace." },
+  ];
+  const draftMenu = (
+    <ToolMenu
+      title={`Draft — drawing style (${activeDrawStyle.label}), outline while drawing, straight or curve`}
+      onOpenChange={onMenuDepth}
+      faceStyle={{ padding: "4px 6px" }}
+      face={<><StylePreview t={activeDrawStyle} w={26} h={16} />{workspaceLayout && <span>Draft</span>}</>}
+      items={draftItems}
+    />
+  );
+  // the toolbar's "Tools" menu: everything that isn't a core step of a takeoff
+  const toolsMenu = (
+    <ToolMenu
+      title="Tools — zone check, snapping, angle guides, assembly properties and drawing style"
+      onOpenChange={onMenuDepth}
+      face={<><Icon name="sliders" size={15} /><span>Tools</span></>}
+      menuStyle={{ minWidth: 270, maxHeight: "min(560px, 70vh)", overflowY: "auto" }}
+      items={[
+        { section: "While measuring" },
+        { id: "snap", checked: snapOn, stayOpen: true, icon: "snap", label: "Snap to plan lines", onSelect: () => setSnapOn((v) => !v), title: "Snap to plan lines and corners (beta)" },
+        { id: "angle", checked: angleOn, stayOpen: true, icon: "angle", label: "45° / 90° guides", onSelect: () => setAngleOn((v) => !v) },
+        { id: "zone", checked: tool === "zone", icon: "zone", label: "Zone check", onSelect: () => setTool((t) => (t === "zone" ? "select" : "zone")),
+          title: "Trace a region (an apartment, a wing) to read every assembly's quantities inside it. Nothing is saved." },
+        { id: "props", icon: "sliders", label: "Assembly properties…", disabled: !aCond, onSelect: () => setWorkspaceDetailsOpen((v) => !v) },
+        "divider",
+        ...draftItems,
       ]}
     />
   );
@@ -11513,10 +11535,17 @@ export default function TakeoffCanvas() {
             <optgroup label="On this takeoff">{conditions.filter((c) => usedCondIds.has(c.id) || c.id === activeCond).map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</optgroup>
             <optgroup label="Other assemblies">{conditions.filter((c) => !usedCondIds.has(c.id) && c.id !== activeCond).map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</optgroup>
           </> : conditions.map((c) => <option key={c.id} value={c.id}>{c.finish_tag}</option>)}</select>
-          <button type="button" onClick={addCondition} title="Add assembly" aria-label="Add assembly"><Icon name="plus" size={14} /></button>
-          {!simple && <button type="button" onClick={() => setWorkspaceDetailsOpen((v) => !v)} aria-expanded={workspaceDetailsOpen} disabled={!aCond}>Properties</button>}</>}
+          <button type="button" onClick={addCondition} title="Add assembly" aria-label="Add assembly"><Icon name="plus" size={14} /></button></>}
         history={<><button type="button" onClick={() => poly.length ? dropLastPoint() : undoShapeCommand()} title="Undo (⌘Z)" aria-label="Undo"><Icon name="undo" size={16} /></button><button type="button" onClick={redoShapeCommand} title="Redo (⇧⌘Z)" aria-label="Redo"><span style={{ display: "flex", transform: "scaleX(-1)" }}><Icon name="undo" size={16} /></span></button></>}
-        aids={<>{!simple && <button type="button" aria-pressed={tool === "zone"} onClick={() => setTool((t) => (t === "zone" ? "select" : "zone"))} title="Zone check — trace a region (an apartment, a wing) to read every assembly's quantities inside it, materials included. Nothing is saved; the outline clears when you leave the tool."><Icon name="zone" size={15} />Zone</button>}<button type="button" aria-pressed={snapOn} onClick={() => setSnapOn((v) => !v)} title="Snap to plan lines/corners (beta)"><Icon name="snap" size={15} />Snap</button>{!simple && <><span className="calm-separator" /><button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="AI tools · Read schedule — find the wall schedule in this project's drawings and turn it into this project's assemblies"><Icon name="spark" size={15} />Read schedule</button><button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — read the wall runs from this sheet's CAD lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls</button><button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button></>}<button type="button" aria-pressed={angleOn} onClick={() => setAngleOn((v) => !v)} title="45°/90° angle guides"><Icon name="angle" size={15} />45°</button>{!simple && <>{draftMenu}<span className="calm-separator" />{annotations.control}</>}</>}
+        aids={<>
+          {/* the core steps of a takeoff, in order; the rest is under Tools */}
+          <button type="button" aria-pressed={schedOpen} onClick={openReadSchedule} title="Read schedule — the wall and ceiling schedules in this project's drawings become this project's assemblies"><Icon name="spark" size={15} />Read schedule</button>
+          <button type="button" aria-pressed={!!wallFind || !!wallGuide} onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls (beta) — read the wall runs from this sheet's lines and suggest wall takeoffs by tag"><Icon name="surface" size={15} />Find walls<span className="calm-beta">Beta</span></button>
+          <button type="button" aria-pressed={!!ceilGrid} onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts and the grid materials"><Icon name="ceilingGrid" size={15} />Ceiling grid</button>
+          <span className="calm-separator" />
+          {toolsMenu}
+          {!simple && annotations.control}
+        </>}
         action={finishOk && <button type="button" onClick={finishShape}>Finish ({poly.length})</button>}
         scaleMenu={<><button type="button" onClick={() => setUnits((u) => u === "metric" ? "imperial" : "metric")} title="Switch display units">{units === "metric" ? "m" : "ft"}</button><ToolMenu title={scaleTitle} onOpenChange={onScaleMenuDepth} face={<span data-tour="scale">{scaleFace}</span>} faceStyle={{ fontFamily: "var(--f-mono)", fontSize: 11.5, ...scaleFaceStyle }} menuStyle={{ minWidth: 250 }} items={scaleItems} /></>}
       />}
@@ -11607,7 +11636,7 @@ export default function TakeoffCanvas() {
           </button>
           <button onClick={() => (wallFind || wallGuide || wallSetup ? (setWallFind(null), setWallGuide(null), setWallSetup(null)) : runFindWalls())} title="Find walls — walks you through the wall runs on this sheet; pick the wall type for each area"
             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${wallFind ? "var(--cobalt)" : "var(--ink-faint)"}`, background: wallFind ? "var(--cobalt)" : "transparent", color: wallFind ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontWeight: 600, fontSize: 12.5, lineHeight: 1 }}>
-            <Icon name="surface" size={15} />Find walls
+            <Icon name="surface" size={15} />Find walls<span className="calm-beta">Beta</span>
           </button>
           <button onClick={() => (ceilGrid ? setCeilGrid(null) : runCeilingGrid())} title="Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials"
             style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${ceilGrid ? "var(--cobalt)" : "var(--ink-faint)"}`, background: ceilGrid ? "var(--cobalt)" : "transparent", color: ceilGrid ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontWeight: 600, fontSize: 12.5, lineHeight: 1 }}>
@@ -11970,7 +11999,7 @@ export default function TakeoffCanvas() {
            {simpleTile("symbol", "symbol", "Auto count", "Auto count — box one symbol, the app counts every match", "Y")}
            <span className="vg-rail-group">AI tools</span>
            {simpleTile("readschedule", "spark", "Read schedule", "Read schedule — finds the wall schedule in this project's drawings; the AI turns it into this project's assemblies", null, () => openReadSchedule(), { armed: schedOpen })}
-           {simpleTile("findwalls", "surface", "Find walls", "Find walls — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
+           {simpleTile("findwalls", "surface", "Find walls (beta)", "Find walls (beta) — finds the wall runs on this sheet and walks you through them: pick the wall type for each highlighted area", null, () => { setTool("select"); if (wallFind || wallGuide || wallSetup) { setWallFind(null); setWallGuide(null); setWallSetup(null); } else runFindWalls(); }, { armed: !!wallFind || !!wallGuide || !!wallSetup })}
            {simpleTile("ceilinggrid", "ceilingGrid", "Ceiling grid", "Ceiling grid — lay out each lay-in ceiling room by room: centring, border cuts, offcut reuse and the grid materials", null, () => { setTool("select"); if (ceilGrid) setCeilGrid(null); else runCeilingGrid(); }, { armed: !!ceilGrid })}
            <span className="vg-rail-group">Adjust</span>
            {simpleTile("deduct", "deduct", "Cut out", "Cut out — remove an opening from an area", "D", null, { tint: "var(--c-danger)" })}
@@ -14570,6 +14599,7 @@ export default function TakeoffCanvas() {
           conditions={conditions}
           usedCondIds={usedCondIds}
           onOpenAssemblies={() => setProjAsmOpen(true)}
+          onOpenDetails={(id) => { setProjAsmFocus(id); setProjAsmOpen(true); }}
           conditionEditProposals={conditionEditProposals} onAcceptConditionEdit={acceptConditionEdit} onRejectConditionEdit={rejectConditionEdit}
           collisionsByCond={scopeByCond} onLookAtCollision={lookAtCollision}
           activeCond={activeCond}
@@ -14683,10 +14713,13 @@ export default function TakeoffCanvas() {
         <ProjectAssemblies
           conditions={conditions} shapes={shapes} usedCondIds={usedCondIds} templates={templates}
           onUpdate={updateCondById}
+          onSetParam={setCondParamById}
+          focusId={projAsmFocus}
+          units={units} conditionColumns={conditionColumns}
           onSetWallHeight={setWallHeightEverywhere}
           onApplyTemplate={applyTemplate}
           onMeasure={(id) => { activateCondition(id, { reassign: false }); setProjAsmOpen(false); }}
-          onClose={() => setProjAsmOpen(false)}
+          onClose={() => { setProjAsmOpen(false); setProjAsmFocus(null); }}
           onLinkPrices={() => setPriceLinkOpen(true)} unpricedCount={unpricedLines}
         />
       )}

@@ -58,3 +58,6 @@
 .pa-vmat { width: 150px; }
 .pa-warn { color: #b45309; font-size: 12px; }
 .pa-x { border: none; background: none; cursor: pointer; color: var(--ink-muted); font-size: 16px; }
+
+/* Estimate details: the assembly's full settings above its materials */
+.pa-props { margin: 0 0 10px; padding: 8px 10px; background: #fff; border: 1px solid #E3E7EE; border-radius: 6px; }

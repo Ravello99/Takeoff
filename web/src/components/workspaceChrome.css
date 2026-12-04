@@ -666,3 +666,10 @@
 .vg-ai-starting .vg-ai-dot { background:#f59e0b; animation: vg-ai-pulse 1.2s ease-in-out infinite; }
 .vg-ai-offline .vg-ai-dot { background:#ef4444; }
 @keyframes vg-ai-pulse { 50% { opacity:.35; } }
+
+/* "Beta" tag on tools still being tuned (Find walls) */
+.calm-beta {
+  margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D;
+  font: 700 9.5px/1.4 var(--f-body, system-ui); letter-spacing: .04em; text-transform: uppercase;
+}

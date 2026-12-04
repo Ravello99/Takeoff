@@ -36,7 +36,7 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
         {onProjects && <button type="button" onClick={onProjects} title="Back to all projects (your work is saved)"><Icon name="chevronLeft" size={14} />Projects</button>}
         <button type="button" aria-pressed={navigationOpen} onClick={onNavigate} title="The sheets in this plan set"><Icon name="sheets" size={16} />Sheets</button>
         <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — quantities on the plan"><Icon name="product" size={16} />Takeoffs</button>
-        {onProjectAssemblies && <button type="button" aria-pressed={projectAssembliesOpen} onClick={onProjectAssemblies} title="This project's assemblies — heights, drywall height, insulation, layers"><Icon name="sliders" size={16} />Assemblies</button>}
+        {onProjectAssemblies && <button type="button" aria-pressed={projectAssembliesOpen} onClick={onProjectAssemblies} title="Estimate details — every assembly's settings, conditions and materials, to check before the proposal"><Icon name="sliders" size={16} />Estimate details</button>}
       </nav>
       <div className="calm-header-actions">
         {aiStatus !== "off" && (onAiChat
@@ -50,7 +50,7 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
           <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} title="Files, review, markups, layout and help">More<span className="vg-more-caret">▾</span>{!simple && (running || pending > 0) ? <span className="calm-badge">{running ? "•" : pending}</span> : null}</button>
           {moreOpen && <div className="vg-more-panel" role="dialog" aria-label="More">
             {moreItems ? <div className="vg-more-list">
-              {onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Pre-made assemblies</button>}
+              {onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assembly library</button>}
               {moreItems.map((it, k) => it === "divider" ? <hr key={k} /> : it.section ? <div key={k} className="vg-more-label">{it.section}</div>
                 : <button key={it.id || k} type="button" disabled={it.disabled} title={it.title} onClick={() => { setMoreOpen(false); it.onSelect?.(); }}>{it.icon && <Icon name={it.icon} size={15} />}<span>{it.label}</span>{it.shortcut && <kbd>{keyText(it.shortcut)}</kbd>}</button>)}
             </div> : <div className="vg-more-row">{fileMenu}{onAssemblies && <button type="button" onClick={() => { setMoreOpen(false); onAssemblies(); }}><Icon name="product" size={15} />Assemblies</button>}</div>}
