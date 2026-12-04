@@ -7038,11 +7038,12 @@ export default function TakeoffCanvas() {
     setTitleBoxOpen({ sheets: keys.map((k) => ({ key: k, label: tabLabel(k) })), first });
   }
   async function prepareProject({ force = false } = {}) {
-    // with the AI off, sheets are still named from the outlined boxes by the
-    // on-device text reader, and sorted by the words in their titles
+    // Sheets are named from the outlined title-block boxes only — the text
+    // layer, else the on-device text reader — and sorted by the words in their
+    // titles. The AI isn't used: its whole-sheet guesses were too often wrong.
     const tbNow = titleBoxRef.current || {};
     if (prepRunningRef.current) return;
-    if (!aiEnabled && !(ocrEnabled() && (tbNow.number || tbNow.title))) return;
+    if (!(tbNow.number || tbNow.title)) { openTitleBox(); return; }
     prepRunningRef.current = true;
     try {
       const keys = [];
@@ -7050,104 +7051,22 @@ export default function TakeoffCanvas() {
         let n = 1; try { n = (await docFor(sh.name)).numPages || 1; } catch { continue; }
         for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
       }
-      // 1. the sheet index
       const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return force || !si || !(si.kind || si.number || si.title); });   // a rotation-only entry is not an index yet
-      for (let i = 0; i < todo.length; i += 12) {
+      const tb = tbNow;
+      for (let i = 0; i < todo.length; i++) {
         setPrepStatus({ phase: "Naming and sorting sheets", done: i, total: todo.length });
-        const batch = [];
-        const boxed = {};   // key → { number, title } read in the estimator's outlined spots
-        const scans = [];   // outlined spots with no text layer: read off the image
-        const tb = titleBoxRef.current || {};
-        for (const k of todo.slice(i, i + 12)) {
-          try {
-            const { toks, vp, tc } = await pageToks(k);
-            let lead = "";
-            if (tb.number || tb.title) {
-              const nt = boxText(toks, vp.width, vp.height, tb.number), tt = boxText(toks, vp.width, vp.height, tb.title);
-              boxed[k] = { number: sheetNumberFrom(nt) || "", title: tt };
-              if ((tb.number && !nt) || (tb.title && !tt)) scans.push(k);
-              lead = `${tb.number ? `NUMBER BOX: ${nt}\n` : ""}${tb.title ? `TITLE BOX: ${tt}\n` : ""}`;
-            }
-            batch.push({ key: k, number: boxed[k]?.number || extractSheetNumber(tc, vp) || "", text: lead + titleBlockText(toks, vp.width, vp.height, lead ? 700 : 900) });
-          } catch { /* unreadable page */ }
-        }
-        // scanned sheets: the on-device text reader reads the outlined spots
-        // first; only what it couldn't read goes to the vision model
-        const stillBlank = [];
-        for (const k of scans) {
-          const b = boxed[k] || (boxed[k] = { number: "", title: "" });
-          if (tb.number && !b.number) b.number = sheetNumberFrom(await ocrBoxText(k, tb.number)) || "";
-          if (tb.title && !b.title) b.title = (await ocrBoxText(k, tb.title)).trim();
-          const row = batch.find((y) => y.key === k);
-          if (row && (b.number || b.title)) row.text = `NUMBER BOX: ${b.number}\nTITLE BOX: ${b.title}\n` + row.text.replace(/^NUMBER BOX:.*\n|^TITLE BOX:.*\n/gm, "");
-          if (row && b.number) row.number = b.number;
-          if ((tb.number && !b.number) || (tb.title && !b.title)) stillBlank.push(k);
-        }
-        scans.length = 0; if (aiEnabled) scans.push(...stillBlank);
-        for (let j = 0; j < scans.length; j += 4) {
-          try {
-            const crops = [];
-            for (const k of scans.slice(j, j + 4)) {
-              const one = { key: k };
-              if (tb.number && !boxed[k]?.number) one.number_image = await boxCropUrl(k, tb.number);
-              if (tb.title && !boxed[k]?.title) one.title_image = await boxCropUrl(k, tb.title);
-              crops.push(one);
-            }
-            const rr = await vanguardApi("POST", "/api/ai/read-title-crops", { json: { crops } });
-            for (const x of rr.sheets || []) {
-              boxed[x.key] = { number: boxed[x.key]?.number || sheetNumberFrom(x.number) || x.number || "", title: boxed[x.key]?.title || x.title || "" };
-              const b = batch.find((y) => y.key === x.key);
-              if (b) b.text = `NUMBER BOX: ${boxed[x.key].number}\nTITLE BOX: ${boxed[x.key].title}\n` + b.text.replace(/^NUMBER BOX:.*\n|^TITLE BOX:.*\n/gm, "");
-            }
-          } catch { /* the text read still goes */ }
-        }
-        if (!batch.length) continue;
-        if (!aiEnabled) {
-          const got = {};
-          for (const [k, b] of Object.entries(boxed)) if (b.number || b.title) got[k] = guessSheetInfo(b.number, b.title);
-          if (Object.keys(got).length) setSheetInfo((m) => { const n = { ...m }; for (const [k, v] of Object.entries(got)) n[k] = { ...v, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) }; return n; });
-          continue;
-        }
+        const k = todo[i];
         try {
-          const r = await vanguardApi("POST", "/api/ai/index-sheets", { json: { sheets: batch } });
-          const got = {};
-          for (const x of r.sheets || []) {
-            const { key, ...info } = x;
-            // the outlined number wins over the AI's guess (it read the exact spot)
-            if (boxed[key]?.number) info.number = boxed[key].number;
-            if (!info.title && boxed[key]?.title) info.title = boxed[key].title;
-            got[key] = info;
-          }
-          if (Object.keys(got).length) setSheetInfo((m) => { const n = { ...m }; for (const [k, v] of Object.entries(got)) n[k] = { ...v, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) }; return n; });
-        } catch (e) { setPrepStatus({ phase: "error", error: String(e?.message || e) }); return; }
-      }
-      // 2. ahead-of-time notes reads for the partition floor plans
-      const plans = !aiEnabled ? [] : keys.filter((k) => { const si = sheetInfoRef.current[k]; return si && si.kind === "floor_plan" && si.interior_partitions && (force || !aiPrepRef.current[k]); }).slice(0, 8);
-      for (let i = 0; i < plans.length; i++) {
-        const k = plans[i];
-        setPrepStatus({ phase: "Reading legends, notes and wall schedules", done: i, total: plans.length });
-        try {
-          const { toks } = await pageToks(k);
-          const parts = [];
-          const own = notesText(toks, 6000);
-          if (own) parts.push(`[THIS SHEET — ${sheetDisplayName(sheetInfoRef.current[k]) || k}]\n${own}`);
-          const schedHere = findScheduleOnPage(toks);
-          let sched = schedHere.score > 0 ? schedHere.text : "";
-          if (!sched) {
-            // the set's wall-types sheet, if the index found one
-            const wt = keys.find((kk) => sheetInfoRef.current[kk]?.kind === "wall_types");
-            if (wt) { try { const r2 = findScheduleOnPage((await pageToks(wt)).toks); if (r2.score > 0) sched = r2.text; } catch { /* skip */ } }
-          }
-          if (sched && !(own || "").includes(sched.slice(0, 120))) parts.push(`[WALL SCHEDULE]\n${sched.slice(0, 6000)}`);
-          // general notes sheets the index marked as ours
-          for (const kk of keys.filter((x) => x !== k && ["cover", "wall_types", "other"].includes(sheetInfoRef.current[x]?.kind)).slice(0, 4)) {
-            try { const t = notesText((await pageToks(kk)).toks, 3000); if (t && t.length > 200) { parts.push(`[${sheetDisplayName(sheetInfoRef.current[kk]) || kk}]\n${t}`); break; } } catch { /* skip */ }
-          }
-          const text = parts.join("\n\n").slice(0, 14000);
-          if (text.length < 40) continue;
-          const r = await vanguardApi("POST", "/api/ai/read-notes", { json: { text, source: sheetDisplayName(sheetInfoRef.current[k]) || k } });
-          if (r.result) { scopeResultRef.current.set(k, r.result); setAiPrep((m) => ({ ...m, [k]: r.result })); }
-        } catch { /* one sheet failing doesn't stop the rest */ }
+          // the text layer in the outlined spots, else the on-device text reader
+          const { toks, vp } = await pageToks(k);
+          let num = tb.number ? sheetNumberFrom(boxText(toks, vp.width, vp.height, tb.number)) : "";
+          let title = tb.title ? boxText(toks, vp.width, vp.height, tb.title).trim() : "";
+          if (tb.number && !num) num = sheetNumberFrom(await ocrBoxText(k, tb.number)) || "";
+          if (tb.title && !title) title = (await ocrBoxText(k, tb.title)).trim();
+          if (!num && !title) continue;
+          const info = guessSheetInfo(num, title);
+          setSheetInfo((m) => ({ ...m, [k]: { ...info, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) } }));
+        } catch { /* an unreadable page keeps its old name */ }
       }
       setPrepStatus({ phase: "done", done: 1, total: 1 });
       setTimeout(() => setPrepStatus((st) => (st?.phase === "done" ? null : st)), 6000);
@@ -11530,11 +11449,11 @@ export default function TakeoffCanvas() {
         moreItems={[
           { section: "Files" },
           ...sheetMenuItems.filter((it) => it && typeof it === "object" && it.onSelect && !/^(pg|f)-/.test(it.id || "")),
-          ...(aiEnabled || ocrEnabled() ? [
+          ...([
             { section: "Page names" },
             { id: "title-box", label: titleBox.number || titleBox.title ? "Change where sheet numbers are read…" : "Outline the title block for page names…", onSelect: () => openTitleBox() },
-            { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => (!aiEnabled && !(titleBox.number || titleBox.title) ? openTitleBox() : prepareProject({ force: true })) },
-          ] : []),
+            { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => prepareProject({ force: true }) },
+          ]),
           { section: "Help" },
           { id: "guide", label: "How Vanguard Takeoff works", shortcut: "?", onSelect: () => setGuideOpen(true) },
           { id: "simple-toggle", label: simple ? "Show all tools (advanced)" : "Simple view", onSelect: () => setSimpleMode(!simple) },
@@ -14643,7 +14562,7 @@ export default function TakeoffCanvas() {
           cloudMode={cloudMode}
           sheets={sheets} withDoc={docCache.withDoc} withLoadedDoc={docCache.withLoadedDoc} scales={scales} detectedScales={detectedScales} scaleUnconfirmed={scaleUnconfirmed}
           shapes={shapes} labels={(() => { const m = { ...galleryLabels }; for (const [k, si] of Object.entries(sheetInfo)) { const n = sheetDisplayName(si); if (n) m[k] = n; } return m; })()}
-          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={aiEnabled || (ocrEnabled() && (titleBox.number || titleBox.title)) ? () => prepareProject({ force: true }) : undefined} onOutlineTitle={aiEnabled || ocrEnabled() ? openTitleBox : undefined} titleBoxSet={!!(titleBox.number || titleBox.title)}
+          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={() => prepareProject({ force: true })} onOutlineTitle={openTitleBox} titleBoxSet={!!(titleBox.number || titleBox.title)}
           onLabel={(k, lbl) => setGalleryLabels((m) => (m[k] === lbl ? m : { ...m, [k]: lbl }))}
           onDetect={(k, det) => setDetectedScales((d) => (d[k]?.label === det.label ? d : { ...d, [k]: det }))}
           thumbCacheRef={thumbCacheRef} busyRef={statusRef}
