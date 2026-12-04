@@ -67,3 +67,31 @@ export function applyFbm(library, rows, newId, date) {
   }
   return [...(library || []).map((m) => byId.get(m.id) || m), ...added];
 }
+
+// ── materials the list doesn't have: searched on myFBM ──
+/** Materials worth searching for: in use (or all, without usage), not linked
+ *  to an FBM item yet, and not given one in this run's choices. Unpriced first. */
+export function missingMaterials(library, takenIds = new Set(), usedIds = null) {
+  return (library || [])
+    .filter((m) => m && m.name && m.kind !== "labor" && !m.fbm_sku && !takenIds.has(m.id) && (!usedIds || usedIds.has(m.id)))
+    .sort((a, b) => (a.unit_cost == null ? 0 : 1) - (b.unit_cost == null ? 0 : 1) || a.name.localeCompare(b.name));
+}
+
+/** What to type into myFBM's search for a material: its product words and
+ *  sizes, without inch marks and filler ("5/8 type x drywall 4x8"). */
+export function searchQuery(m) {
+  const base = [m.size, m.gauge, m.product].filter(Boolean).join(" ") || m.name || "";
+  return String(base)
+    .replace(/["”″]/g, " ").replace(/[’′']/g, " ft ").replace(/\bga\b/gi, "ga")
+    .replace(/[()[\],;]/g, " ").replace(/\s+/g, " ").trim()
+    .split(" ").filter((w) => w && !/^(the|and|of|for|with|ft)$/i.test(w)).slice(0, 7).join(" ");
+}
+
+/** A search's items for a material, best fit first, with a score
+ *  (the price matcher's, 0 when it can't tell) — the site's order breaks ties. */
+export function rankSearch(m, items) {
+  return (items || []).map((it, i) => {
+    const c = candidatesFor({ name: it.name, product: it.name }, [m], 1)[0];
+    return { ...it, score: c ? c.score : 0, i };
+  }).sort((a, b) => b.score - a.score || a.i - b.i);
+}

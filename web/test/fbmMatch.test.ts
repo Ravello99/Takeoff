@@ -34,3 +34,18 @@ test("applying saves prices, history and the FBM number", () => {
   assert.equal(added.supplier, "FBM");
   assert.equal(out.length, 4);
 });
+
+import { missingMaterials, searchQuery, rankSearch } from "../src/lib/fbmMatch.js";
+test("missing materials and their search words", () => {
+  const miss = missingMaterials(lib, new Set(["a"]), new Set(["a", "b", "c"]));
+  assert.deepEqual(miss.map((m) => m.id), ["c"]);   // b is linked, a was matched this run
+  assert.equal(searchQuery({ name: "5/8\" Type X Drywall 4x8" }), "5/8 Type X Drywall 4x8");
+  assert.equal(searchQuery({ product: "Steel Stud", size: "3-5/8\"", gauge: "20ga" }), "3-5/8 20ga Steel Stud");
+});
+test("search results ranked for the material", () => {
+  const r = rankSearch({ id: "s", name: "3-5/8\" 20ga Steel Stud 10'", unit: "ea" }, [
+    { sku: "1", name: "Drywall Screw 1-1/4", unit_cost: 30 },
+    { sku: "2", name: "Steel Stud 3-5/8 20GA 10FT", unit_cost: 9.95 },
+  ]);
+  assert.equal(r[0].sku, "2");
+});

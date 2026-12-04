@@ -245,6 +245,47 @@ async function openList() {
   return listy;
 }
 
+// ── search mode: one myFBM product search per material the list doesn't have ──
+const SEARCH_BOX = ['input[type="search"]', 'input[name*="search" i]', 'input[id*="search" i]', 'input[placeholder*="search" i]', 'input[aria-label*="search" i]', 'input[name="q"]'];
+async function searchOne(q) {
+  let box = await firstVisible(SEARCH_BOX);
+  if (!box) { await page.goto(START, { waitUntil: "domcontentloaded" }); await settle(); box = await firstVisible(SEARCH_BOX); }
+  if (!box) throw new Error("Couldn't find myFBM's search box.");
+  await box.fill("");
+  await box.fill(q);
+  jsonSeen.length = 0;   // only what the results page loads
+  await box.press("Enter");
+  await settle();
+  await page.waitForTimeout(800);
+  let best = [];
+  for (const j of jsonSeen) for (const rows of itemsFromJson(j.body)) if (rows.length > best.length) best = rows;
+  const fromPage = await itemsFromPage().catch(() => []);
+  if (fromPage.length > best.length) best = fromPage;
+  return best.slice(0, 6).map((r) => ({ sku: String(r.sku).trim(), name: String(r.name || "").trim(), unit: String(r.unit || "").trim().toLowerCase(), unit_cost: r.unit_cost }));
+}
+
+if (process.env.FBM_MODE === "search") {
+  try {
+    let queries = [];
+    try { queries = JSON.parse(fs.readFileSync(process.env.FBM_QUERIES_FILE || path.join(HOME, "queries.json"), "utf8")); } catch { /* none */ }
+    if (!queries.length) await fail("Nothing to search for.");
+    await signIn();
+    const results = {};
+    for (let i = 0; i < queries.length; i++) {
+      const { id, q } = queries[i];
+      progress(`Searching myFBM ${i + 1} of ${queries.length}: ${q}`);
+      try { results[id] = await searchOne(q); } catch (e) { results[id] = []; if (i === 0) await fail(String(e?.message || e).split("\n")[0]); }
+      say({ found: { id, items: results[id] } });
+      await page.waitForTimeout(1200);   // one search at a time, at a person's pace
+    }
+    say({ done: true, results });
+    await ctx.close();
+  } catch (e) {
+    await fail(`Stopped: ${String(e?.message || e).split("\n")[0]}`);
+  }
+  process.exit(0);
+}
+
 try {
   await signIn();
   const lists = await openList();

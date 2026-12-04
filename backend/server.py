@@ -546,21 +546,28 @@ def fbm_node() -> str:
     return shutil.which("node") or "node"
 
 
-def fbm_start(cfg: dict) -> dict:
+def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None) -> dict:
+    """mode "list": read the saved list; "search": one product search per
+    {id, q} in queries (materials the list doesn't have)."""
     import subprocess
     with FBM_LOCK:
         if FBM_JOB.get("state") in ("running", "needs_code"):
             return dict(FBM_JOB)
         FBM_JOB.clear()
-        FBM_JOB.update({"state": "running", "step": "Starting", "started": time.time()})
+        FBM_JOB.update({"state": "running", "step": "Starting", "started": time.time(), "mode": mode,
+                        **({"results": {}, "total": len(queries or [])} if mode == "search" else {})})
     env = {**os.environ, "FBM_HOME": str(FBM_HOME), "FBM_USER": cfg.get("fbm_username", ""),
            "FBM_PASS": cfg.get("fbm_password", ""), "FBM_LIST": cfg.get("fbm_list", "")}
+    if mode == "search":
+        qf = FBM_HOME / "queries.json"
+        qf.write_text(json.dumps(queries or []))
+        env.update({"FBM_MODE": "search", "FBM_QUERIES_FILE": str(qf)})
 
     def run():
         try:
             proc = subprocess.Popen([fbm_node(), str(FBM_SCRIPT)], env=env, cwd=str(FBM_HOME),
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            deadline = time.time() + 600
+            deadline = time.time() + (600 + 15 * len(queries or []))
             for line in proc.stdout:
                 try:
                     msg = json.loads(line)
@@ -571,9 +578,12 @@ def fbm_start(cfg: dict) -> dict:
                         FBM_JOB["step"] = msg["step"]
                     if msg.get("needs_code"):
                         FBM_JOB.update({"state": "needs_code", "prompt": msg.get("prompt", "")})
+                    if msg.get("found"):
+                        FBM_JOB.setdefault("results", {})[str(msg["found"].get("id"))] = msg["found"].get("items", [])
                     if msg.get("done"):
-                        FBM_JOB.update({"state": "done", "items": msg.get("items", []), "list": msg.get("list", ""),
-                                        "lists": msg.get("lists", []), "finished": time.time()})
+                        FBM_JOB.update({"state": "done", "finished": time.time(),
+                                        **({"results": msg.get("results", {})} if mode == "search" else
+                                           {"items": msg.get("items", []), "list": msg.get("list", ""), "lists": msg.get("lists", [])})})
                     if msg.get("error"):
                         FBM_JOB.update({"state": "error", "error": msg["error"], "lists": msg.get("lists", []),
                                         "failed_at": msg.get("step", ""), "finished": time.time()})
@@ -1145,6 +1155,22 @@ class Handler(BaseHTTPRequestHandler):
             if not (cfg.get("fbm_username") and cfg.get("fbm_password")):
                 raise ApiError(400, "Add your myFBM username and password under Settings → myFBM first.")
             return self.send_json(200, fbm_start(cfg))
+        if p == ["fbm", "search"] and m == "POST":
+            self.require_admin(c)
+            hint = fbm_ready()
+            if hint:
+                raise ApiError(400, hint)
+            cfg = get_settings(c)
+            if not (cfg.get("fbm_username") and cfg.get("fbm_password")):
+                raise ApiError(400, "Add your myFBM username and password under Settings → myFBM first.")
+            qs = []
+            for q in (self.read_json().get("queries") or [])[:60]:
+                text = re.sub(r"\s+", " ", str((q or {}).get("q") or "")).strip()[:80]
+                if text and (q or {}).get("id"):
+                    qs.append({"id": str(q["id"])[:80], "q": text})
+            if not qs:
+                raise ApiError(400, "Pick at least one material to search for.")
+            return self.send_json(200, fbm_start(cfg, "search", qs))
         if p == ["fbm", "sync"] and m == "GET":
             self.require_admin(c)
             with FBM_LOCK:

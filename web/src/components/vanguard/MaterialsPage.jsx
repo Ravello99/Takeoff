@@ -187,7 +187,7 @@ export default function MaterialsPage() {
         onDuplicate={() => { const c = { ...open, id: newId(), name: `${open.name} (copy)`, name_auto: false, price_history: [] }; save([...lib, c]); setOpenId(c.id); }}
         onDelete={() => { if (window.confirm(`Delete “${open.name}”? Assemblies that use it keep their copy.`)) { save(lib.filter((m) => m.id !== open.id)); setOpenId(null); } }} />}
 
-      {fbmOpen && <FbmSyncDialog lib={lib} newId={newId} onClose={() => setFbmOpen(false)} onApply={(next) => { save(next); setFbmOpen(false); }} />}
+      {fbmOpen && <FbmSyncDialog lib={lib} newId={newId} usedIds={new Set(usage.keys())} onClose={() => setFbmOpen(false)} onApply={(next) => { save(next); setFbmOpen(false); }} />}
       {importing && <ImportDialog lib={lib} onClose={() => setImporting(false)} onApply={(result, source) => { save(applyChanges(lib, result, source, newId)); setImporting(false); }} />}
     </main>
   );
