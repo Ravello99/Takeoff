@@ -189,6 +189,7 @@ prints the SHEET NUMBER or the SHEET TITLE. The text before each image says whic
 Read the text in each crop exactly. Answer ONLY with a JSON array, one object per sheet:
 [{"key": "the sheet key as given", "number": "the sheet number, e.g. 'A2.01'" or "", "title": "the sheet title in Title Case" or ""}]"""
 EMAIL_KEYS = ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from", "public_url")
+FBM_KEYS = ("fbm_username", "fbm_password", "fbm_list")
 INVITE_DAYS = 7
 MAX_JSON = 64 * 1024 * 1024        # takeoff payload / library JSON
 MAX_PDF = 1024 * 1024 * 1024       # 1 GB per plan file
@@ -517,6 +518,83 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
 # ping at a time for everyone; a ping that is still waiting out a cold start
 # reports "starting".
 AI_WARM = {"state": "unknown", "at": 0.0, "busy": False, "error": "", "ms": 0}
+# ── myFBM price sync ─────────────────────────────────────────────────────
+# scripts/fbm_sync.mjs signs in to myfbm.com in a headless Chromium (installed
+# by `python3 takeoff.py fbm-setup` into ./fbm) and prints the saved list's
+# items. One run at a time; its progress lines feed FBM_JOB, which the app
+# polls. A sign-in code typed in the app is handed over through fbm/code.txt.
+FBM_HOME = Path(__file__).resolve().parent.parent / "fbm"
+FBM_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "fbm_sync.mjs"
+FBM_LOCK = threading.Lock()
+FBM_JOB: dict = {"state": "idle"}
+
+
+def fbm_ready() -> str:
+    """Empty when the browser is installed, else what to run."""
+    if not (FBM_HOME / "node_modules" / "playwright").exists():
+        return "The myFBM browser isn't installed on the server yet. Run: python3 takeoff.py fbm-setup"
+    return ""
+
+
+def fbm_node() -> str:
+    try:
+        n = (FBM_HOME / "node-path").read_text().strip()
+        if n and Path(n).exists():
+            return n
+    except OSError:
+        pass
+    return shutil.which("node") or "node"
+
+
+def fbm_start(cfg: dict) -> dict:
+    import subprocess
+    with FBM_LOCK:
+        if FBM_JOB.get("state") in ("running", "needs_code"):
+            return dict(FBM_JOB)
+        FBM_JOB.clear()
+        FBM_JOB.update({"state": "running", "step": "Starting", "started": time.time()})
+    env = {**os.environ, "FBM_HOME": str(FBM_HOME), "FBM_USER": cfg.get("fbm_username", ""),
+           "FBM_PASS": cfg.get("fbm_password", ""), "FBM_LIST": cfg.get("fbm_list", "")}
+
+    def run():
+        try:
+            proc = subprocess.Popen([fbm_node(), str(FBM_SCRIPT)], env=env, cwd=str(FBM_HOME),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            deadline = time.time() + 600
+            for line in proc.stdout:
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                with FBM_LOCK:
+                    if "step" in msg and len(msg) == 1:
+                        FBM_JOB["step"] = msg["step"]
+                    if msg.get("needs_code"):
+                        FBM_JOB.update({"state": "needs_code", "prompt": msg.get("prompt", "")})
+                    if msg.get("done"):
+                        FBM_JOB.update({"state": "done", "items": msg.get("items", []), "list": msg.get("list", ""),
+                                        "lists": msg.get("lists", []), "finished": time.time()})
+                    if msg.get("error"):
+                        FBM_JOB.update({"state": "error", "error": msg["error"], "lists": msg.get("lists", []),
+                                        "failed_at": msg.get("step", ""), "finished": time.time()})
+                if time.time() > deadline:
+                    proc.kill()
+                    break
+            proc.wait(timeout=30)
+            err = (proc.stderr.read() or "").strip()
+            with FBM_LOCK:
+                if FBM_JOB.get("state") in ("running", "needs_code"):
+                    FBM_JOB.update({"state": "error", "error": f"The myFBM reader stopped unexpectedly. {err[-400:]}".strip(),
+                                    "finished": time.time()})
+        except Exception as e:   # noqa: BLE001 — reported to the app
+            with FBM_LOCK:
+                FBM_JOB.update({"state": "error", "error": f"Couldn't start the myFBM reader ({type(e).__name__}: {e}).",
+                                "finished": time.time()})
+
+    threading.Thread(target=run, daemon=True).start()
+    return dict(FBM_JOB)
+
+
 AI_WARM_LOCK = threading.Lock()
 AI_WARM_FRESH = 40   # seconds: a ready ping this recent answers for everyone
 
@@ -1041,6 +1119,53 @@ class Handler(BaseHTTPRequestHandler):
                     v = normalize_ai_url(v)
                 c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
             return self.send_json(200, {"ok": True, "configured": ai_ready(get_settings(c))})
+        if p == ["settings", "fbm"] and m == "GET":
+            self.require_admin(c)
+            cfg = get_settings(c)
+            return self.send_json(200, {"fbm_username": cfg.get("fbm_username", ""), "fbm_list": cfg.get("fbm_list", ""),
+                                        "has_password": bool(cfg.get("fbm_password")), "installed": not fbm_ready(),
+                                        "install_hint": fbm_ready()})
+        if p == ["settings", "fbm"] and m == "PUT":
+            self.require_admin(c)
+            body = self.read_json()
+            for k in FBM_KEYS:
+                if k not in body:
+                    continue
+                v = str(body[k] or "").strip()
+                if k == "fbm_password" and not v:
+                    continue   # blank = keep the saved password
+                c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+            return self.send_json(200, {"ok": True})
+        if p == ["fbm", "sync"] and m == "POST":
+            self.require_admin(c)
+            hint = fbm_ready()
+            if hint:
+                raise ApiError(400, hint)
+            cfg = get_settings(c)
+            if not (cfg.get("fbm_username") and cfg.get("fbm_password")):
+                raise ApiError(400, "Add your myFBM username and password under Settings → myFBM first.")
+            return self.send_json(200, fbm_start(cfg))
+        if p == ["fbm", "sync"] and m == "GET":
+            self.require_admin(c)
+            with FBM_LOCK:
+                return self.send_json(200, dict(FBM_JOB))
+        if p == ["fbm", "code"] and m == "POST":
+            self.require_admin(c)
+            code = re.sub(r"\s+", "", str(self.read_json().get("code") or ""))
+            if not re.fullmatch(r"[A-Za-z0-9-]{3,12}", code):
+                raise ApiError(400, "That doesn't look like a sign-in code.")
+            with FBM_LOCK:
+                if FBM_JOB.get("state") != "needs_code":
+                    raise ApiError(400, "myFBM isn't waiting for a code right now.")
+                FBM_JOB.update({"state": "running", "step": "Checking the code"})
+            (FBM_HOME / "code.txt").write_text(code)
+            return self.send_json(200, {"ok": True})
+        if p == ["fbm", "debug"] and m == "GET":
+            self.require_admin(c)
+            import base64
+            shot, note = FBM_HOME / "debug" / "last.png", FBM_HOME / "debug" / "last.txt"
+            return self.send_json(200, {"image": ("data:image/png;base64," + base64.b64encode(shot.read_bytes()).decode()) if shot.exists() else "",
+                                        "note": note.read_text()[:2000] if note.exists() else ""})
         if p == ["settings", "ai", "test"] and m == "POST":
             self.require_admin(c)
             cfg = get_settings(c)

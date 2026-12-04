@@ -15,6 +15,7 @@ import {
   MATERIAL_CATEGORIES, guessCategory, buildName, money, withPrice,
   toCsv, parseCsv, matchRows, applyChanges, syncAssemblies,
 } from "../../lib/materialCatalog.js";
+import FbmSyncDialog from "./FbmSyncDialog.jsx";
 import "../../styles/vanguardAssemblies.css";
 import "../../styles/vanguardMaterials.css";
 
@@ -47,6 +48,7 @@ export default function MaterialsPage() {
   const [cat, setCat] = useState("");
   const [openId, setOpenId] = useState(null);
   const [importing, setImporting] = useState(false);
+  const [fbmOpen, setFbmOpen] = useState(false);
   const timer = useRef({});
   const templatesRef = useRef(null);
 
@@ -129,6 +131,7 @@ export default function MaterialsPage() {
         <div className="vp-row">
           <button className="vp-btn" onClick={() => download(`vanguard-materials-${today()}.csv`, toCsv(lib))} disabled={!lib.length}>Export CSV</button>
           <button className="vp-btn" onClick={() => setImporting(true)}>Import price list</button>
+          <button className="vp-btn" onClick={() => setFbmOpen(true)} title="Sign in to myFBM, read your saved list and update prices (review before saving)">Update from myFBM</button>
           <button className="vp-btn vp-primary" onClick={addMaterial}>+ New material</button>
         </div>
       </div>
@@ -184,6 +187,7 @@ export default function MaterialsPage() {
         onDuplicate={() => { const c = { ...open, id: newId(), name: `${open.name} (copy)`, name_auto: false, price_history: [] }; save([...lib, c]); setOpenId(c.id); }}
         onDelete={() => { if (window.confirm(`Delete “${open.name}”? Assemblies that use it keep their copy.`)) { save(lib.filter((m) => m.id !== open.id)); setOpenId(null); } }} />}
 
+      {fbmOpen && <FbmSyncDialog lib={lib} newId={newId} onClose={() => setFbmOpen(false)} onApply={(next) => { save(next); setFbmOpen(false); }} />}
       {importing && <ImportDialog lib={lib} onClose={() => setImporting(false)} onApply={(result, source) => { save(applyChanges(lib, result, source, newId)); setImporting(false); }} />}
     </main>
   );

@@ -464,6 +464,53 @@ function AISettings() {
   );
 }
 
+// myFBM price sync: the account the server signs in with, and the saved list
+// it reads (Materials → Update from myFBM). The password is stored on this
+// server only and never sent back to the browser.
+function FbmSettings() {
+  const [cfg, setCfg] = useState(null);
+  const [f, setF] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState("");
+  const load = useCallback(() => api("GET", "/api/settings/fbm").then((c) => {
+    setCfg(c);
+    setF({ fbm_username: c.fbm_username, fbm_password: "", fbm_list: c.fbm_list });
+  }), []);
+  useEffect(() => { load(); }, [load]);
+  const save = useSubmit(async () => {
+    setMsg("");
+    await api("PUT", "/api/settings/fbm", { json: f });
+    await load();
+    setMsg("Saved. Use Materials → Update from myFBM to read your list.");
+  });
+  if (!cfg || !f) return null;
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const ready = cfg.installed && cfg.fbm_username && cfg.has_password;
+  return (
+    <section className="vp-panel">
+      <div className="vp-panel-head">
+        <h2>myFBM prices</h2>
+        <span className={ready ? "vp-pill vp-pill-ok" : "vp-pill"}>{ready ? `Signing in as ${cfg.fbm_username}` : !cfg.installed ? "Browser not installed on the server" : "Not set up"}</span>
+        <button className="vp-btn vp-ghost" onClick={() => setOpen((v) => !v)}>{open ? "Hide settings" : "Settings"}</button>
+      </div>
+      {open && (
+        <form className="vp-form vp-mailform" onSubmit={save.submit}>
+          {!cfg.installed && <p className="vp-error vp-small">{cfg.install_hint}</p>}
+          <p className="vp-muted vp-small">The server signs in to myfbm.com with this account, opens the saved list below (myFBM → My Lists) and reads your prices. Keep the materials you buy on that list. The password stays on this server.</p>
+          <div className="vp-mailgrid">
+            <Field label="myFBM username / email" value={f.fbm_username} onChange={set("fbm_username")} autoComplete="off" />
+            <Field label={cfg.has_password ? "Password (leave blank to keep)" : "Password"} type="password" value={f.fbm_password} onChange={set("fbm_password")} autoComplete="new-password" />
+            <Field label="List name (blank = your only list)" value={f.fbm_list} onChange={set("fbm_list")} placeholder="Vanguard pricing" />
+          </div>
+          {save.error && <p className="vp-error">{save.error}</p>}
+          {msg && <p className="vp-ok">{msg}</p>}
+          <div className="vp-row"><button className="vp-btn vp-primary" disabled={save.busy}>Save</button></div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 // The wall checker (Find walls' learned filter): how much it has learned, how
 // well it does on sheets it never saw, and a Retrain button. It retrains on its
 // own every 300 new reviews; Retrain is for "use today's reviews now".
@@ -611,6 +658,7 @@ function TeamPage({ user, emailEnabled, onEmailChanged }) {
 
       <EmailSettings onChanged={onEmailChanged} />
       <AISettings />
+      <FbmSettings />
       {user?.role === "admin" && <WallCheckerPanel />}
     </main>
   );

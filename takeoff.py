@@ -12,6 +12,7 @@ takeoff.py — set up, brand, build and host Vanguard Takeoff.
     python3 takeoff.py email            # copy the DrywallApp's mailbox settings for emailed invites/resets
     python3 takeoff.py ai-export        # AI answers + corrections as a training set
     python3 takeoff.py backup           # back up all projects and accounts
+    python3 takeoff.py fbm-setup        # install the headless browser for the myFBM price sync
     python3 takeoff.py docker           # write Dockerfile.vanguard + nginx config
 
 Requirements: Python 3.9+, Node.js 24+ and npm.  Optional: Pillow
@@ -165,6 +166,32 @@ def cmd_setup(args) -> None:
     web_root = find_web_root()
     lock = (web_root / "package-lock.json").exists()
     run(["npm", "ci" if lock else "install"], cwd=web_root)
+
+
+# --------------------------------------------------------------------------
+# fbm-setup: the headless browser the myFBM price sync signs in with
+# --------------------------------------------------------------------------
+def cmd_fbm_setup(args) -> None:
+    node, npm = shutil.which("node"), shutil.which("npm")
+    if not node or not npm:
+        sys.exit("Node.js isn't on PATH here — run `source ~/.nvm/nvm.sh && nvm use 24` first.")
+    home = HERE / "fbm"
+    home.mkdir(exist_ok=True)
+    (home / ".gitignore").write_text("*\n")
+    if not (home / "package.json").exists():
+        (home / "package.json").write_text('{"private": true, "name": "vanguard-fbm", "version": "1.0.0"}\n')
+    log("Installing Playwright (the browser driver)...")
+    run([npm, "install", "--no-audit", "--no-fund", "playwright@1"], cwd=home)
+    log("Downloading Chromium and the system libraries it needs...")
+    cmd = [str(home / "node_modules" / ".bin" / "playwright"), "install", "chromium"]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        cmd.insert(2, "--with-deps")
+    else:
+        log("Not root: skipping system libraries. If Chromium won't start, run this again with sudo.")
+    run(cmd, cwd=home)
+    # the server runs under systemd without nvm on PATH: remember this node
+    (home / "node-path").write_text(node + "\n")
+    log(f"myFBM sync ready (node: {node}). Add the account under Settings → myFBM in the app.")
 
 
 # --------------------------------------------------------------------------
@@ -643,7 +670,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, fn in [("setup", cmd_setup), ("brand", cmd_brand), ("build", cmd_build),
-                     ("serve", cmd_serve), ("service", cmd_service), ("domain", cmd_domain), ("email", cmd_email), ("ai-export", cmd_ai_export), ("backup", cmd_backup), ("docker", cmd_docker),
+                     ("serve", cmd_serve), ("service", cmd_service), ("domain", cmd_domain), ("email", cmd_email), ("ai-export", cmd_ai_export), ("backup", cmd_backup), ("docker", cmd_docker), ("fbm-setup", cmd_fbm_setup),
                      ("init-config", cmd_init_config), ("all", cmd_all)]:
         sp = sub.add_parser(name)
         sp.set_defaults(func=fn)
