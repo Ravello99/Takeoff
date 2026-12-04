@@ -6387,6 +6387,17 @@ export default function TakeoffCanvas() {
     }
     return best;
   }
+  // the room numbers written inside an outline (boxed "502", "505A"): a found
+  // room holding two or more has leaked through an opening into its neighbour
+  function roomNumbersIn(spans, ring) {
+    const got = new Set();
+    for (const t of spans || []) {
+      const s = (t.str || "").trim();
+      if (!/^[A-Z]?\d{3,4}[A-Z]?$/.test(s) || /^(19|20)\d\d$/.test(s)) continue;
+      if (pointInPoly((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2, ring)) got.add(s);
+    }
+    return [...got];
+  }
   // the ceiling tag written in the room ("ACT 9'-0\"", "GWB 10'-0\"") → type and height
   function ceilTagIn(spans, ring) {
     const inside = (spans || []).filter((t) => pointInPoly((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2, ring)).map((t) => (t.str || "").trim());
@@ -6490,13 +6501,25 @@ export default function TakeoffCanvas() {
         const tag = ceilTagIn(spans, b.polyPx);
         // a found space tagged gypsum or open is left out (tick it to put it back)
         const tagSaysNo = b.source === "found" && tag && tag.kind !== "grid";
-        const r = { ...b, polyFt, holesFt, tile, tileFrom, detected: det, how, ceilTag: tag, include: !tagSaysNo && (b.source === "takeoff" || !!det || tag?.kind === "grid") };
-        if (ceilMatches(r)) return { ...r, theta: det.theta, mode: "designed", note: tagSaysNo ? `Tagged ${tag.text} on the plan — left out.` : "" };
+        // a found space is only put in by itself when the grid was read from the
+        // drawing's LINES: read from pixels, a hatch (the X / dot patterns that
+        // mark gypsum or "no work" ceilings) can pass for a grid
+        const pixelOnly = b.source === "found" && how === "pixels";
+        // …and when its outline holds one room: two room numbers inside means it
+        // ran through a door or opening into the next room
+        const nums = b.source === "found" ? roomNumbersIn(spans, b.polyPx) : [];
+        const leaked = nums.length >= 2;
+        const why = tagSaysNo ? `Tagged ${tag.text} on the plan — left out.`
+          : leaked ? `This outline runs into another room (it holds ${nums.slice(0, 3).join(" and ")}) — left out. Draw this ceiling with Area, or tick it if it's one space.`
+            : pixelOnly ? "The grid here was only seen in the picture, not in the drawing's lines — it may be a hatch pattern. Left out; tick it if it's a grid ceiling." : "";
+        const r = { ...b, polyFt, holesFt, tile, tileFrom, detected: det, how, ceilTag: tag,
+          include: !tagSaysNo && !leaked && !pixelOnly && (b.source === "takeoff" || !!det || tag?.kind === "grid") };
+        if (ceilMatches(r)) return { ...r, theta: det.theta, mode: "designed", note: why };
         const theta0 = det ? det.theta : roomAngle(polyFt);
         const theta = bestTurn(polyFt, { tileU: tile.tileU, tileV: tile.tileV, theta: theta0, mode: "balanced" }, holesFt);
         const note = tileFrom === "guess" ? (b.source === "found" ? "Grid lines run through this space but the grid couldn't be read — tick it and set 2×2 / 2×4 if it's a grid ceiling." : "No tile size in the assembly and no grid read here — set 2×2 or 2×4 below.")
           : det && !ceilMatches(r) ? `The drawing's grid here reads ${fmtFtIn(det.tileV)} × ${fmtFtIn(det.tileU)}, but ${b.tag || "the assembly"} is ${tile.tileV}×${tile.tileU} — laid out centred instead.` : "";
-        return { ...r, theta, mode: "balanced", note: tagSaysNo ? `Tagged ${tag.text} on the plan — left out.` : note };
+        return { ...r, theta, mode: "balanced", note: why || note };
       };
       // one room that can't be read never stops the rest
       const safeRoom = async (b) => {
@@ -12990,6 +13013,8 @@ export default function TakeoffCanvas() {
                           const g = j != null && ceilJob ? ceilJob.rooms[j] : null;
                           if (!g) {
                             if (r.excluded) return null;
+                            // a found space that was left out stays off the plan unless picked in the list
+                            if (r.source === "found" && !r.include && ceilGrid.sel !== i) return null;
                             return <polygon key={"cg" + r.id} points={room} fill="none" stroke="#b45309" strokeWidth={1.6 / z} strokeDasharray={`${6 / z} ${4 / z}`} />;
                           }
                           const th = g.frame.theta, U = ceilGrid.upp;
