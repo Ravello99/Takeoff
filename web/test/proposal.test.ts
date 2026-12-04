@@ -26,10 +26,11 @@ test("scope sections from the takeoff", () => {
 test("total from material + labour with markup, or the override", () => {
   const cost = costFromTakeoff(rows);
   assert.deepEqual(cost, { material: 900, labor: 8400, unpriced: 1 });
-  const p = newProposal({ projectName: "WELL Health", clientInfo: { client_name: "TurnKey Construct" }, conditions, rows, company: { company_markup: "10", company_rate: "85", company_valid_days: "15" }, me: { name: "Nicholas Ravello", position: "Owner" } });
+  const p = newProposal({ projectName: "WELL Health", clientInfo: { client_name: "TurnKey Construct" }, conditions, rows, me: { name: "Nicholas Ravello", position: "Owner" } });
+  p.markup_pct = 10; p.rate = 95; p.valid_days = 30;
   assert.equal(proposalTotal(p, cost), 10230);
-  assert.match(p.notes, /\$85\.00\/HR/);
-  assert.match(p.notes, /15 days/);
+  assert.match(proposalHtml(p, 10230), /\$95\.00\/HR/);
+  assert.match(proposalHtml(p, 10230), /open for acceptance for 30 days/);
   assert.equal(proposalTotal({ ...p, total_override: "103978.56" }, cost), 103978.56);
   const html = proposalHtml(p, 10230, { company_name: "Vanguard Drywall & Acoustics" });
   assert.match(html, /For the Total Sum of \$10,230\.00 \+ HST/);

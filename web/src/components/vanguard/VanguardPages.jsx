@@ -518,18 +518,19 @@ function PositionField({ value, onSave, name }) {
   );
 }
 
-// Company profile: the letterhead, contact line, logo and the standard wording
-// every proposal starts from (rate, validity, notes, exclusions).
+// Company profile: the letterhead only — name, contact line and logo. The
+// terms (rate, validity, markup, tax, notes, exclusions) are set per proposal.
 function CompanySettings() {
   const [f, setF] = useState(null);
   const [open, setOpen] = useState(false);
   const [msg, setMsg] = useState("");
-  const load = useCallback(() => api("GET", "/api/settings/company").then((c) => setF({ company_name: "Vanguard Drywall & Acoustics", company_tax_label: "HST", company_valid_days: "15", company_rate: "85", ...Object.fromEntries(Object.entries(c).filter(([, v]) => v !== "")) })), []);
+  const load = useCallback(() => api("GET", "/api/settings/company").then((c) => setF({ company_name: "Vanguard Drywall & Acoustics", ...Object.fromEntries(Object.entries(c).filter(([, v]) => v !== "")) })), []);
   useEffect(() => { load(); }, [load]);
   const save = useSubmit(async () => {
     setMsg("");
-    await api("PUT", "/api/settings/company", { json: f });
-    setMsg("Saved. New proposals start from this.");
+    const { company_name, company_address, company_phone, company_email, company_web, company_logo } = f;
+    await api("PUT", "/api/settings/company", { json: { company_name, company_address, company_phone, company_email, company_web, company_logo: company_logo || "" } });
+    setMsg("Saved. Every proposal's letterhead uses this.");
   });
   if (!f) return null;
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -544,7 +545,7 @@ function CompanySettings() {
     <section className="vp-panel">
       <div className="vp-panel-head">
         <h2>Company profile</h2>
-        <span className="vp-muted vp-small">Letterhead and standard wording for proposals</span>
+        <span className="vp-muted vp-small">The letterhead on proposals</span>
         <button className="vp-btn vp-ghost" onClick={() => setOpen((v) => !v)}>{open ? "Hide" : "Edit"}</button>
       </div>
       {open && (
@@ -555,10 +556,6 @@ function CompanySettings() {
             <Field label="Phone" value={f.company_phone || ""} onChange={set("company_phone")} />
             <Field label="Email" value={f.company_email || ""} onChange={set("company_email")} />
             <Field label="Website" value={f.company_web || ""} onChange={set("company_web")} />
-            <Field label="Tax (shown after the total)" value={f.company_tax_label || ""} onChange={set("company_tax_label")} placeholder="HST" />
-            <Field label="Hourly rate for extra work ($)" value={f.company_rate || ""} onChange={set("company_rate")} inputMode="decimal" />
-            <Field label="Quote valid for (days)" value={f.company_valid_days || ""} onChange={set("company_valid_days")} inputMode="numeric" />
-            <Field label="Default markup (%)" value={f.company_markup || ""} onChange={set("company_markup")} inputMode="decimal" placeholder="0" />
           </div>
           <label className="vp-field"><span>Logo</span>
             <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -567,10 +564,6 @@ function CompanySettings() {
               {f.company_logo && <button type="button" className="vp-link" onClick={() => setF({ ...f, company_logo: "" })}>Remove</button>}
             </span>
           </label>
-          <label className="vp-field"><span>Standard notes (one per line; {"{rate}"} and {"{days}"} fill in)</span>
-            <textarea rows={6} value={f.company_notes || ""} onChange={set("company_notes")} placeholder="Leave blank for the built-in list" /></label>
-          <label className="vp-field"><span>Standard exclusions (one per line)</span>
-            <textarea rows={6} value={f.company_exclusions || ""} onChange={set("company_exclusions")} placeholder="Leave blank for the built-in list" /></label>
           {save.error && <p className="vp-error">{save.error}</p>}
           {msg && <p className="vp-ok">{msg}</p>}
           <div className="vp-row"><button className="vp-btn vp-primary" disabled={save.busy}>Save</button></div>

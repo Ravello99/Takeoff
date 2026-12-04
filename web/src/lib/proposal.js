@@ -29,8 +29,9 @@ export const DEFAULT_INTRO = "We have pleasure in submitting our quotation for t
 export const DEFAULT_CLOSING = "We trust you will find this offer of interest & look forward to hearing from you in the near future.";
 
 const lines = (text) => String(text || "").split(/\r?\n/).map((l) => l.replace(/^[\s•\-–*]+/, "").trim()).filter(Boolean);
-const fill = (s, company) => s.replace("{rate}", company.company_rate ? money(company.company_rate).replace(/\.00$/, ".00") : "$85.00")
-  .replace("{days}", String(company.company_valid_days || 15));
+// {rate} and {days} in the notes are the proposal's own hourly rate and validity
+export const fillTerms = (text, p) => String(text || "")
+  .replace(/\{rate\}/g, money(p.rate ?? 85)).replace(/\{days\}/g, String(p.valid_days ?? 15));
 
 /** Which proposal section an assembly belongs to. */
 export function sectionOf(c) {
@@ -83,23 +84,25 @@ export function costFromTakeoff(rows) {
 }
 
 /** A new proposal for a project. */
-export function newProposal({ projectName = "", clientInfo = {}, conditions, rows, company = {}, me = {} }) {
+export function newProposal({ projectName = "", clientInfo = {}, conditions, rows, me = {} }) {
   const cost = costFromTakeoff(rows);
-  const markup = Number(company.company_markup) || 0;
   return {
     to: clientInfo.client_name || "",
     to_address: clientInfo.client_address || "",
     date: new Date().toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" }),
     project: projectName,
     reference: clientInfo.reference || "",
-    intro: company.company_intro || DEFAULT_INTRO,
+    intro: DEFAULT_INTRO,
     sections: scopeFromTakeoff(conditions, rows),
-    markup_pct: markup,
+    // the terms, set per proposal
+    markup_pct: 0,
     total_override: null,
-    tax_label: company.company_tax_label || "HST",
-    notes: (company.company_notes ? lines(company.company_notes) : DEFAULT_NOTES).map((n) => fill(n, company)).join("\n"),
-    exclusions: (company.company_exclusions ? lines(company.company_exclusions) : DEFAULT_EXCLUSIONS).join("\n"),
-    closing: company.company_closing || DEFAULT_CLOSING,
+    tax_label: "HST",
+    rate: 85,
+    valid_days: 15,
+    notes: DEFAULT_NOTES.join("\n"),
+    exclusions: DEFAULT_EXCLUSIONS.join("\n"),
+    closing: DEFAULT_CLOSING,
     signer: me.name || "",
     signer_position: me.position || "",
     cost_at: { ...cost, at: Date.now() },
@@ -146,7 +149,7 @@ ul { margin: 4px 0 8px 18px; padding: 0; } li { margin: 2px 0; }
 <h3>Work Scope:</h3>
 ${(p.sections || []).map((s) => `<h3>• ${esc(s.title)}:</h3><ul>${bullets(s.text)}</ul>`).join("")}
 <p class="total">For the Total Sum of ${money(total)} + ${esc(p.tax_label || "HST")}</p>
-<h3>Please Note:</h3><ul>${bullets(p.notes)}</ul>
+<h3>Please Note:</h3><ul>${bullets(fillTerms(p.notes, p))}</ul>
 <h3>Exclusions</h3><ul>${bullets(p.exclusions)}</ul>
 <p>${esc(p.closing)}</p>
 <div class="sign">Yours Faithfully<br><br><b>${esc(p.signer)}</b>${p.signer_position ? `${esc(p.signer_position)}, ` : ""}${esc(name)}</div>
@@ -159,6 +162,6 @@ export function proposalText(p, total, company = {}) {
   const b = (t) => lines(t).map((l) => `  • ${l}`).join("\n");
   return [`TO: ${p.to}`, `DATE: ${p.date}`, `PROJECT: ${p.project}`, "", p.intro, "", "Work Scope:",
     ...(p.sections || []).flatMap((s) => [`${s.title}:`, b(s.text), ""]),
-    `For the Total Sum of ${money(total)} + ${p.tax_label || "HST"}`, "", "Please Note:", b(p.notes), "", "Exclusions", b(p.exclusions), "",
+    `For the Total Sum of ${money(total)} + ${p.tax_label || "HST"}`, "", "Please Note:", b(fillTerms(p.notes, p)), "", "Exclusions", b(p.exclusions), "",
     p.closing, "", "Yours Faithfully", p.signer, `${p.signer_position ? `${p.signer_position}, ` : ""}${name}`].join("\n");
 }

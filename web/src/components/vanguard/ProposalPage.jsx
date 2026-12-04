@@ -29,7 +29,7 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
       if (!live) return;
       setCompany(co || {});
       const user = me?.user || me || {};
-      setP(saved?.proposal || newProposal({ projectName, clientInfo, conditions, rows, company: co || {}, me: user }));
+      setP(saved?.proposal || newProposal({ projectName, clientInfo, conditions, rows, me: user }));
     }, (e) => setErr(e.message));
     return () => { live = false; window.clearTimeout(timer.current); };
   }, [projectId]);   // eslint-disable-line react-hooks/exhaustive-deps
@@ -132,7 +132,13 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
           </section>
 
           <section>
+            <h3>Terms</h3>
+            <div className="pp-two">
+              <label>Hourly rate for extra work ($)<input type="number" min="0" step="1" value={p.rate ?? ""} onChange={(e) => save({ ...p, rate: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <label>Quote valid for (days)<input type="number" min="1" step="1" value={p.valid_days ?? ""} onChange={(e) => save({ ...p, valid_days: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+            </div>
             <h3>Please note</h3>
+            <p className="pp-muted pp-small">One per line. {"{rate}"} and {"{days}"} fill in from the terms above.</p>
             <textarea rows={8} value={p.notes} onChange={set("notes")} />
             <h3>Exclusions</h3>
             <textarea rows={10} value={p.exclusions} onChange={set("exclusions")} />
@@ -145,7 +151,7 @@ export default function ProposalPage({ projectId, projectName, clientInfo = {}, 
               <label>Name<input value={p.signer} onChange={set("signer")} /></label>
               <label>Position<input value={p.signer_position} onChange={set("signer_position")} placeholder="e.g. Estimator" /></label>
             </div>
-            <p className="pp-muted pp-small">Company details, logo and the standard notes and exclusions are set once under Team → Company profile.</p>
+            <p className="pp-muted pp-small">The letterhead (company name, address, phone, email, website, logo) is set once under Team → Company profile.</p>
           </section>
         </form>
         <div className="pp-preview">
