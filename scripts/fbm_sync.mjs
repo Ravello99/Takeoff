@@ -32,7 +32,7 @@ try { ({ chromium } = createRequire(path.join(HOME, "package.json"))("playwright
 catch { say({ error: "The browser for myFBM isn't installed on the server. Run: python3 takeoff.py fbm-setup" }); process.exit(1); }
 
 const USER = process.env.FBM_USER || "", PASS = process.env.FBM_PASS || "", LIST = (process.env.FBM_LIST || "").trim();
-const START = "https://www.myfbm.com/";
+const START = process.env.FBM_START || "https://www.myfbm.com/";   // FBM_START: tests only
 const DEBUG = path.join(HOME, "debug");
 const CODE_FILE = path.join(HOME, "code.txt");
 let step = "starting";
@@ -90,7 +90,7 @@ async function clickSubmit() {
 
 async function signIn() {
   progress("Opening myFBM");
-  await page.goto(START, { waitUntil: "domcontentloaded" }).catch((e) => fail(`Couldn't open myfbm.com (${e.message}).`));
+  await page.goto(START, { waitUntil: "domcontentloaded" }).catch((e) => fail(`Couldn't open myfbm.com (${String(e.message).split("\n")[0].replace(/^page\.goto:\s*/, "")}).`));
   await settle();
   if (await signedIn()) return;
   if (!USER || !PASS) await fail("Add your myFBM username and password in Settings → myFBM first.");
@@ -250,5 +250,5 @@ try {
   say({ done: true, list: LIST || (await page.locator("h1").first().innerText().catch(() => "")) || "", items, lists: lists.slice(0, 40) });
   await ctx.close();
 } catch (e) {
-  await fail(`Stopped: ${e?.message || e}`);
+  await fail(`Stopped: ${String(e?.message || e).split("\n")[0]}`);
 }
