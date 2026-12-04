@@ -76,7 +76,7 @@ export default function TitleBoxPicker({ sheets, initial, renderPage, readBox, o
       <div style={{ width: "min(1200px, 100%)", maxHeight: "100%", display: "flex", flexDirection: "column", background: "var(--paper-bright)", color: "var(--ink)", border: "1px solid var(--ink-faint)", boxShadow: "0 18px 50px rgba(0,0,0,.25)", fontFamily: "var(--f-body)", fontSize: 13 }}>
         <div style={{ display: "flex", gap: 14, alignItems: "flex-start", padding: "14px 18px 8px" }}>
           <div style={{ flex: 1 }}>
-            <h2 style={{ margin: "0 0 3px", fontSize: 18 }}>Show the AI where the sheet number and title are</h2>
+            <h2 style={{ margin: "0 0 3px", fontSize: 18 }}>Show where the sheet number and title are</h2>
             <p style={{ margin: 0, color: "var(--ink-muted)" }}>Outline them once on any drawing — every sheet in the set is read in the same spot.</p>
           </div>
           <label style={{ fontSize: 12, color: "var(--ink-muted)" }}>Drawing&nbsp;
@@ -113,7 +113,7 @@ export default function TitleBoxPicker({ sheets, initial, renderPage, readBox, o
           <div style={{ flex: 1, minWidth: 260 }}>
             {boxes.number || boxes.title ? (
               <span>Reads on this drawing: <b>{reads.number || (boxes.number ? "—" : "")}</b>{boxes.title ? <> · <b>{reads.title || "—"}</b></> : null}
-                {(boxes.number && !reads.number) || (boxes.title && !reads.title) ? <span style={{ color: "var(--ink-muted)" }}> (no text layer here — the AI will read the image instead)</span> : null}</span>
+                {(boxes.number && !reads.number) || (boxes.title && !reads.title) ? <span style={{ color: "var(--ink-muted)" }}> (couldn't read text here — the text reader or AI will try the image when renaming)</span> : null}</span>
             ) : <span style={{ color: "var(--ink-muted)" }}>Nothing outlined yet.</span>}
           </div>
           {(boxes.number || boxes.title) && <button type="button" onClick={() => { setBoxes({ number: null, title: null }); setStep(0); }} style={{ padding: "7px 12px", border: "1px solid var(--ink-faint)", background: "transparent", cursor: "pointer", font: "inherit" }}>Start over</button>}

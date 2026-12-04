@@ -235,7 +235,7 @@ import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from
 import { cleanupSheet, CLEAN_GROUPS } from "../lib/sheetCleanup";
 import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
-import { boxText, sheetNumberFrom } from "../lib/sheetIndex";
+import { boxText, sheetNumberFrom, guessSheetInfo } from "../lib/sheetIndex";
 import { ocrCacheKey } from "../lib/ocr/pageCache";
 import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
@@ -7002,7 +7002,29 @@ export default function TakeoffCanvas() {
   }
   async function readSheetBox(key, box) {
     const { toks, vp } = await pageToks(key);
-    return boxText(toks, vp.width, vp.height, box);
+    return boxText(toks, vp.width, vp.height, box) || (await ocrBoxText(key, box));
+  }
+  // The on-device text reader (OCR) over one outlined box of a sheet: "" when
+  // OCR is off or unavailable, or it read nothing there. Not cached; a box is
+  // small, so it's a second or two.
+  async function ocrBoxText(key, box) {
+    if (!box || !ocrEnabled() || isStitchKey(key)) return "";
+    try {
+      const a = await ocrAvailability();
+      if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) return "";
+      const { file, page: pg } = parseSheetKey(key);
+      const page = await (await docFor(file)).getPage(pg);
+      const vp = page.getViewport({ scale: 1 });
+      const pad = 0.004, rs = RENDER_SCALE;
+      const rect = {
+        x0: Math.max(0, Math.min(box[0], box[2]) - pad) * vp.width * rs, y0: Math.max(0, Math.min(box[1], box[3]) - pad) * vp.height * rs,
+        x1: Math.min(1, Math.max(box[0], box[2]) + pad) * vp.width * rs, y1: Math.min(1, Math.max(box[1], box[3]) + pad) * vp.height * rs,
+      };
+      const r = await pageReader.readBox({ file, rs, rect, getPage: async () => page });
+      if (!r.ok || !r.lines.length) return "";
+      const toks = r.lines.filter((w) => w.str && w.str.trim()).map((w) => ({ str: w.str, x: w.x / rs, y: w.y / rs, h: w.h / rs, w: w.w / rs }));
+      return boxText(toks, vp.width, vp.height, box);
+    } catch { return ""; }
   }
   async function openTitleBox() {
     const keys = [];
@@ -7016,7 +7038,11 @@ export default function TakeoffCanvas() {
     setTitleBoxOpen({ sheets: keys.map((k) => ({ key: k, label: tabLabel(k) })), first });
   }
   async function prepareProject({ force = false } = {}) {
-    if (!aiEnabled || prepRunningRef.current) return;
+    // with the AI off, sheets are still named from the outlined boxes by the
+    // on-device text reader, and sorted by the words in their titles
+    const tbNow = titleBoxRef.current || {};
+    if (prepRunningRef.current) return;
+    if (!aiEnabled && !(ocrEnabled() && (tbNow.number || tbNow.title))) return;
     prepRunningRef.current = true;
     try {
       const keys = [];
@@ -7045,7 +7071,19 @@ export default function TakeoffCanvas() {
             batch.push({ key: k, number: boxed[k]?.number || extractSheetNumber(tc, vp) || "", text: lead + titleBlockText(toks, vp.width, vp.height, lead ? 700 : 900) });
           } catch { /* unreadable page */ }
         }
-        // scanned sheets: crops of the outlined spots go to the vision model
+        // scanned sheets: the on-device text reader reads the outlined spots
+        // first; only what it couldn't read goes to the vision model
+        const stillBlank = [];
+        for (const k of scans) {
+          const b = boxed[k] || (boxed[k] = { number: "", title: "" });
+          if (tb.number && !b.number) b.number = sheetNumberFrom(await ocrBoxText(k, tb.number)) || "";
+          if (tb.title && !b.title) b.title = (await ocrBoxText(k, tb.title)).trim();
+          const row = batch.find((y) => y.key === k);
+          if (row && (b.number || b.title)) row.text = `NUMBER BOX: ${b.number}\nTITLE BOX: ${b.title}\n` + row.text.replace(/^NUMBER BOX:.*\n|^TITLE BOX:.*\n/gm, "");
+          if (row && b.number) row.number = b.number;
+          if ((tb.number && !b.number) || (tb.title && !b.title)) stillBlank.push(k);
+        }
+        scans.length = 0; if (aiEnabled) scans.push(...stillBlank);
         for (let j = 0; j < scans.length; j += 4) {
           try {
             const crops = [];
@@ -7064,6 +7102,12 @@ export default function TakeoffCanvas() {
           } catch { /* the text read still goes */ }
         }
         if (!batch.length) continue;
+        if (!aiEnabled) {
+          const got = {};
+          for (const [k, b] of Object.entries(boxed)) if (b.number || b.title) got[k] = guessSheetInfo(b.number, b.title);
+          if (Object.keys(got).length) setSheetInfo((m) => { const n = { ...m }; for (const [k, v] of Object.entries(got)) n[k] = { ...v, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) }; return n; });
+          continue;
+        }
         try {
           const r = await vanguardApi("POST", "/api/ai/index-sheets", { json: { sheets: batch } });
           const got = {};
@@ -7078,7 +7122,7 @@ export default function TakeoffCanvas() {
         } catch (e) { setPrepStatus({ phase: "error", error: String(e?.message || e) }); return; }
       }
       // 2. ahead-of-time notes reads for the partition floor plans
-      const plans = keys.filter((k) => { const si = sheetInfoRef.current[k]; return si && si.kind === "floor_plan" && si.interior_partitions && (force || !aiPrepRef.current[k]); }).slice(0, 8);
+      const plans = !aiEnabled ? [] : keys.filter((k) => { const si = sheetInfoRef.current[k]; return si && si.kind === "floor_plan" && si.interior_partitions && (force || !aiPrepRef.current[k]); }).slice(0, 8);
       for (let i = 0; i < plans.length; i++) {
         const k = plans[i];
         setPrepStatus({ phase: "Reading legends, notes and wall schedules", done: i, total: plans.length });
@@ -7112,11 +7156,12 @@ export default function TakeoffCanvas() {
   // run it whenever the project's drawings change (and on open, for sheets not yet indexed)
   const sheetsSig = sheets.map((sh) => sh.name).join("|");
   useEffect(() => {
-    if (!aiEnabled || !sheets.length) return;
+    if (!sheets.length) return;
+    if (!aiEnabled && !(titleBox.number || titleBox.title)) return;
     const t = setTimeout(() => { prepareProject(); }, 2500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiEnabled, sheetsSig]);
+  }, [aiEnabled, sheetsSig, !!(titleBox.number || titleBox.title)]);
 
   // ── Find walls: scope from the notes ─────────────────────────────────────
   // The AI reads this sheet's notes / legend / keynotes (and the set's general-
@@ -11491,10 +11536,10 @@ export default function TakeoffCanvas() {
         moreItems={[
           { section: "Files" },
           ...sheetMenuItems.filter((it) => it && typeof it === "object" && it.onSelect && !/^(pg|f)-/.test(it.id || "")),
-          ...(aiEnabled ? [
+          ...(aiEnabled || ocrEnabled() ? [
             { section: "Page names" },
             { id: "title-box", label: titleBox.number || titleBox.title ? "Change where sheet numbers are read…" : "Outline the title block for page names…", onSelect: () => openTitleBox() },
-            { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => prepareProject({ force: true }) },
+            { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => (!aiEnabled && !(titleBox.number || titleBox.title) ? openTitleBox() : prepareProject({ force: true })) },
           ] : []),
           { section: "Help" },
           { id: "guide", label: "How Vanguard Takeoff works", shortcut: "?", onSelect: () => setGuideOpen(true) },
@@ -14604,7 +14649,7 @@ export default function TakeoffCanvas() {
           cloudMode={cloudMode}
           sheets={sheets} withDoc={docCache.withDoc} withLoadedDoc={docCache.withLoadedDoc} scales={scales} detectedScales={detectedScales} scaleUnconfirmed={scaleUnconfirmed}
           shapes={shapes} labels={(() => { const m = { ...galleryLabels }; for (const [k, si] of Object.entries(sheetInfo)) { const n = sheetDisplayName(si); if (n) m[k] = n; } return m; })()}
-          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={aiEnabled ? () => prepareProject({ force: true }) : undefined} onOutlineTitle={aiEnabled ? openTitleBox : undefined} titleBoxSet={!!(titleBox.number || titleBox.title)}
+          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={aiEnabled || (ocrEnabled() && (titleBox.number || titleBox.title)) ? () => prepareProject({ force: true }) : undefined} onOutlineTitle={aiEnabled || ocrEnabled() ? openTitleBox : undefined} titleBoxSet={!!(titleBox.number || titleBox.title)}
           onLabel={(k, lbl) => setGalleryLabels((m) => (m[k] === lbl ? m : { ...m, [k]: lbl }))}
           onDetect={(k, det) => setDetectedScales((d) => (d[k]?.label === det.label ? d : { ...d, [k]: det }))}
           thumbCacheRef={thumbCacheRef} busyRef={statusRef}

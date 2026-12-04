@@ -79,3 +79,47 @@ export function sheetNumberFrom(text: string): string {
   const m = s.match(/\b([A-Z]{1,3}[-.\s]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?)\b/);
   return m ? m[1].replace(/\s+/, "") : "";
 }
+
+// ── naming without the AI ──
+// With the AI off, a sheet read from the outlined boxes is sorted by the words
+// in its title and the discipline letter of its number. Rough, but it puts
+// floor plans, ceilings and wall types where the rest of the app expects them.
+const KIND_WORDS: [RegExp, string][] = [
+  [/REFLECTED|\bRCP\b|CEILING\s+PLAN/, "reflected_ceiling_plan"],
+  [/DEMO(LITION)?\b/, "demolition_plan"],
+  [/(WALL|PARTITION|ASSEMBL(Y|IES))\s+(TYPES?|SCHEDULES?|LEGEND)/, "wall_types"],
+  [/DOOR\s+(SCHEDULE|TYPES?)/, "door_schedule"],
+  [/FINISH/, "finish_plan"],
+  [/ROOF\s+PLAN/, "roof_plan"],
+  [/SITE\s+PLAN|\bSITE\b/, "site"],
+  [/ELEVATION/, "elevations"],
+  [/SECTION/, "sections"],
+  [/DETAIL/, "details"],
+  [/SPECIFICATION/, "specifications"],
+  [/COVER|TITLE\s+SHEET|DRAWING\s+(LIST|INDEX)/, "cover"],
+  [/(FLOOR|LEVEL|UNIT|PARKING|GROUND|MEZZANINE|BASEMENT|P\d)\b.*PLAN|PLAN\b.*(LEVEL|FLOOR)|FLOOR\s+PLAN/, "floor_plan"],
+];
+const DISCIPLINE: Record<string, string> = { S: "structural", M: "mechanical", E: "electrical", P: "plumbing", F: "fire_protection", C: "site", L: "site" };
+
+/** A best guess at a sheet's index entry from its number and title alone. */
+export function guessSheetInfo(number: string, title: string): SheetInfo {
+  const t = String(title || "").toUpperCase(), n = String(number || "").toUpperCase().trim();
+  const letter = (n.match(/^([A-Z]{1,2})/) || [])[1] || "";
+  let kind = KIND_WORDS.find(([re]) => re.test(t))?.[1] || "other";
+  const disc = DISCIPLINE[letter[0]] || "";
+  if (disc && !["cover", "specifications"].includes(kind)) kind = disc;
+  const ours = !disc;
+  return {
+    number: n, title: titleCase(title), kind,
+    interior_partitions: ours && ["floor_plan", "wall_types", "demolition_plan"].includes(kind),
+    exterior: ours && ["sections", "elevations", "details"].includes(kind),
+    ceilings: ours && kind === "reflected_ceiling_plan",
+    why: "read from the outlined boxes (no AI)",
+  } as SheetInfo;
+}
+function titleCase(s: string): string {
+  return String(s || "").replace(/\s+/g, " ").trim().toLowerCase()
+    .replace(/\b([a-z])/g, (c) => c.toUpperCase())
+    .replace(/\b(Rcp|Id|Hvac|Mep|Ul|Stc)\b/g, (w) => w.toUpperCase())
+    .replace(/\b(And|Of|The|To|At|In|On|For)\b/g, (w, _a, i) => (i ? w.toLowerCase() : w));
+}
