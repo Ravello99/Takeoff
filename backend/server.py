@@ -440,6 +440,34 @@ def runpod_job(cfg: dict, path: str, body: dict | None, timeout: int) -> dict:
 AI_TIMEOUT_SERVERLESS = 900   # a brand-new endpoint downloads ~17 GB before its first answer
 
 
+def read_sse_chat(res) -> dict:
+    """An OpenAI-style streamed chat answer (server-sent events) → the same shape
+    as a plain answer: {"choices": [{"message": {"content": ...}, "finish_reason": ...}], "usage": ...}."""
+    parts, finish, usage, model = [], None, None, None
+    for raw in res:
+        line = raw.decode("utf-8", "replace").strip()
+        if not line.startswith("data:"):
+            continue
+        chunk = line[5:].strip()
+        if chunk == "[DONE]":
+            break
+        try:
+            ev = json.loads(chunk)
+        except ValueError:
+            continue
+        if ev.get("error"):
+            raise ApiError(502, f"The AI server stopped with an error: {str(ev['error'])[:200]}")
+        model = ev.get("model") or model
+        usage = ev.get("usage") or usage
+        for ch in ev.get("choices") or []:
+            delta = ch.get("delta") or {}
+            if delta.get("content"):
+                parts.append(delta["content"])
+            finish = ch.get("finish_reason") or finish
+    return {"model": model, "choices": [{"index": 0, "message": {"role": "assistant", "content": "".join(parts)}, "finish_reason": finish}],
+            **({"usage": usage} if usage else {})}
+
+
 def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI_TIMEOUT) -> dict:
     """GET/POST JSON to the configured endpoint, e.g. https://<pod>-8000.proxy.runpod.net/v1"""
     import urllib.request
@@ -449,6 +477,12 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
         # RunPod Serverless: go through its job queue, never one long-held request
         return runpod_job(cfg, path, body, max(timeout, AI_TIMEOUT_SERVERLESS if body is not None else 300))
     url = normalize_ai_url(cfg["ai_base_url"]) + path
+    # Chat answers are streamed and put back together here: a server behind a
+    # Cloudflare tunnel (or any proxy) drops a request that sends nothing for
+    # ~100 s, and a long schedule read on a small GPU takes longer than that.
+    stream = body is not None and path == "/chat/completions" and not body.get("stream")
+    if stream:
+        body = {**body, "stream": True}
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET",
                                  # RunPod's proxy sits behind Cloudflare, which refuses Python's default
@@ -458,6 +492,8 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
                                           **({"Authorization": f"Bearer {cfg['ai_api_key']}"} if cfg.get("ai_api_key") else {})})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:
+            if stream and "text/event-stream" in (res.headers.get("Content-Type") or ""):
+                return read_sse_chat(res)
             return json.loads(res.read() or b"{}")
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode("utf-8", "replace")

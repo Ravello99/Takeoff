@@ -471,3 +471,14 @@ class ServerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SseTest(unittest.TestCase):
+    def test_streamed_chat_is_put_back_together(self):
+        import server
+        lines = [b'data: {"model":"qwen3-vl:8b-instruct","choices":[{"delta":{"role":"assistant","content":"[{\\"a\\""}}]}\n', b"\n",
+                 b'data: {"choices":[{"delta":{"content":": 1}]"},"finish_reason":"stop"}]}\n', b"data: [DONE]\n"]
+        out = server.read_sse_chat(iter(lines))
+        self.assertEqual(out["choices"][0]["message"]["content"], '[{"a": 1}]')
+        self.assertEqual(out["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(out["model"], "qwen3-vl:8b-instruct")
