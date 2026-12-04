@@ -38,10 +38,21 @@ const CODE_FILE = path.join(HOME, "code.txt");
 let step = "starting";
 const progress = (s) => { step = s; say({ step: s }); };
 
-const ctx = await chromium.launchPersistentContext(path.join(HOME, "profile"), {
+// Google Chrome when fbm-setup found or installed it (FBM_HOME/chrome-path),
+// else Playwright's own Chromium
+let executablePath;
+try { executablePath = fs.readFileSync(path.join(HOME, "chrome-path"), "utf8").trim() || undefined; } catch { /* Playwright's */ }
+let ctx;
+try {
+  ctx = await chromium.launchPersistentContext(path.join(HOME, "profile"), {
+  executablePath, args: ["--no-sandbox", "--disable-dev-shm-usage"],
   headless: true, viewport: { width: 1440, height: 1000 },
   userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-});
+  });
+} catch (e) {
+  say({ error: `The browser wouldn't start on the server: ${String(e?.message || e).split("\n")[0]}. Run python3 takeoff.py fbm-setup again.` });
+  process.exit(0);
+}
 const page = ctx.pages()[0] || (await ctx.newPage());
 page.setDefaultTimeout(20000);
 

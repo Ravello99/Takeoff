@@ -180,18 +180,53 @@ def cmd_fbm_setup(args) -> None:
     (home / ".gitignore").write_text("*\n")
     if not (home / "package.json").exists():
         (home / "package.json").write_text('{"private": true, "name": "vanguard-fbm", "version": "1.0.0"}\n')
-    # 1.64 is the last Playwright with Ubuntu 20.04 support (1.65 dropped it);
-    # FBM_PLAYWRIGHT=1 picks the newest on a newer server
-    version = os.environ.get("FBM_PLAYWRIGHT", "1.64")
+    try:
+        osname = next((l.split("=", 1)[1].strip().strip('"') for l in Path("/etc/os-release").read_text().splitlines() if l.startswith("PRETTY_NAME=")), "")
+    except OSError:
+        osname = ""
+    log(f"Server OS: {osname or 'unknown'}")
+    version = os.environ.get("FBM_PLAYWRIGHT", "1")
     log(f"Installing Playwright {version} (the browser driver)...")
     run([npm, "install", "--no-audit", "--no-fund", f"playwright@{version}"], cwd=home)
-    log("Downloading Chromium and the system libraries it needs...")
-    cmd = [str(home / "node_modules" / ".bin" / "playwright"), "install", "chromium"]
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        cmd.insert(2, "--with-deps")
+
+    # The browser: Google Chrome if it's here or installs (its own package
+    # brings its libraries, on systems Playwright's downloader refuses), else
+    # Playwright's own Chromium.
+    def find_chrome() -> str:
+        for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+            p = shutil.which(name)
+            if p:
+                return p
+        return ""
+    chrome = find_chrome()
+    is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    if not chrome and is_root and shutil.which("apt-get"):
+        log("Installing Google Chrome from Google's package...")
+        deb = Path("/tmp/google-chrome-stable_current_amd64.deb")
+        try:
+            run(["curl", "-fsSL", "-o", str(deb), "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb"])
+            run(["apt-get", "install", "-y", str(deb)])
+        except subprocess.CalledProcessError:
+            log("Google Chrome didn't install — trying Playwright's Chromium instead.")
+        chrome = find_chrome()
+    if chrome:
+        try:
+            ver = subprocess.check_output([chrome, "--version"], text=True, stderr=subprocess.STDOUT).strip()
+        except (OSError, subprocess.CalledProcessError) as e:
+            sys.exit(f"{chrome} is installed but won't start ({e}). This OS may be too old for current Chrome ({osname}).")
+        log(f"Using {ver} ({chrome})")
+        (home / "chrome-path").write_text(chrome + "\n")
     else:
-        log("Not root: skipping system libraries. If Chromium won't start, run this again with sudo.")
-    run(cmd, cwd=home)
+        (home / "chrome-path").unlink(missing_ok=True)
+        log("Downloading Playwright's Chromium...")
+        cmd = [str(home / "node_modules" / ".bin" / "playwright"), "install", "chromium"]
+        if is_root:
+            cmd.insert(2, "--with-deps")
+        try:
+            run(cmd, cwd=home)
+        except subprocess.CalledProcessError:
+            sys.exit(f"No browser could be installed on this server ({osname}). Install Google Chrome by hand, "
+                     "or upgrade the server to Ubuntu 22.04/24.04, then run fbm-setup again.")
     # the server runs under systemd without nvm on PATH: remember this node
     (home / "node-path").write_text(node + "\n")
     log(f"myFBM sync ready (node: {node}). Add the account under Settings → myFBM in the app.")
