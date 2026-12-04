@@ -16,3 +16,30 @@
 .tk-row:hover .tk-actions, .tk-row.is-on .tk-actions { display: inline-flex; }
 .tk-actions button { border: 1px solid var(--ink-faint); background: var(--paper-bright); color: var(--ink-muted); cursor: pointer; font-size: 11px; padding: 2px 6px; line-height: 1.2; }
 .tk-actions button:hover { color: var(--ink); border-color: var(--ink-muted); }
+
+/* Takeoffs panel — Vanguard: one clean sans-serif face throughout (no mono,
+   no letter-spaced capitals), and rows that show only colour + name until
+   opened */
+.vt-panel, .vt-panel * { font-family: var(--f-body) !important; letter-spacing: normal !important; }
+.vt-panel button, .vt-panel span, .vt-panel div { text-transform: none !important; }
+.vt-row { border-top: 1px solid #E6E9EF; border-left: 3px solid transparent; background: #fff; }
+.vt-row.is-on { background: #F3F7FF; }
+.vt-row.is-checked { background: #EAF1FF; }
+.vt-row.is-hidden .vt-name, .vt-row.is-hidden .vt-dot { opacity: .45; }
+.vt-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; cursor: pointer; user-select: none; }
+.vt-head:hover { background: #F6F8FB; }
+.vt-row.is-on .vt-head:hover { background: #EDF3FF; }
+.vt-dot { width: 14px; height: 14px; border-radius: 4px; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12); }
+.vt-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; color: #1C2430; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vt-row.is-on .vt-name { font-weight: 700; }
+.vt-mult { margin-left: 6px; font-size: 11.5px; font-weight: 600; color: #1D4ED8; }
+.vt-exp { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; border: 1px solid transparent; background: none; color: #5E6878; cursor: pointer; }
+.vt-exp:hover, .vt-exp[aria-expanded="true"] { background: #fff; border-color: #DDE2EA; color: #1C2430; }
+.vt-body { padding: 0 12px 10px 15px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.vt-qty { display: flex; flex-direction: column; gap: 2px; color: #1C2430; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vt-muted { color: #5E6878; font-weight: 400; }
+.vt-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vt-actions button { padding: 4px 10px; border-radius: 6px; border: 1px solid #DDE2EA; background: #fff; color: #1C2430; font-size: 12px; cursor: pointer; }
+.vt-actions button:hover { border-color: #B8C1CE; background: #F6F8FB; }
+.vt-actions .vt-danger { color: #B42318; }
+.vt-body > div:last-child { padding: 0 !important; }

@@ -926,6 +926,7 @@ function TakeoffsPanel({
   // assembly", or made new this session, joins the list straight away.
   const [showAllConds, setShowAllConds] = useState(false);
   const [detailId, setDetailId] = useState(null);           // simple list: the row showing its full editor
+  const [openRows, setOpenRows] = useState(() => new Set()); // Vanguard list: rows expanded to show their details
   const [pickedConds, setPickedConds] = useState(() => new Set());
   const [addOpen, setAddOpen] = useState(false);
   const [addQuery, setAddQuery] = useState("");
@@ -1122,6 +1123,57 @@ function TakeoffsPanel({
           <button onClick={() => onLocate(c.id)} title="Find on the plan">⌖</button>
           <button onClick={() => { onActivate(c.id); setDetailId(c.id); }} title="Edit materials, colour and details">Edit</button>
         </span>
+      </div>
+    );
+  };
+  // Vanguard list: each assembly is its colour and name; the arrow opens the
+  // rest (quantities, show/hide, find, height, waste, colour, delete) and the
+  // full settings and materials live on the Estimate details page.
+  const renderCleanRow = (c) => {
+    if (editProposalByCond.get(c.id)) return renderCondRow(c);   // an AI-proposed change shows in the full row
+    const open = openRows.has(c.id), on = c.id === activeCond, hidden = hiddenConds.has(c.id), checked = checkedConds.has(c.id);
+    const pr = projRowById.get(c.id), here = visRowById.get(c.id);
+    const q = (o) => o ? [o.floor_sf ? fa(o.floor_sf) : "", o.wall_sf ? `${fa(o.wall_sf)} wall` : "", o.lf ? fl(o.lf) : "", o.ea ? `${num(o.ea, 0)} EA` : ""].filter(Boolean).join(" · ") : "";
+    const toggle = (e) => {
+      e.stopPropagation();
+      setOpenRows((prev) => { const n = new Set(prev); n.has(c.id) ? n.delete(c.id) : n.add(c.id); return n; });
+      if (!open) onActivate(c.id);   // the details below edit the active assembly
+    };
+    return (
+      <div key={c.id} data-cond-id={c.id} className={`vt-row${on ? " is-on" : ""}${hidden ? " is-hidden" : ""}${checked ? " is-checked" : ""}`}
+        style={on ? { borderLeftColor: c.color || "#1D4ED8" } : undefined}>
+        <div className="vt-head" draggable
+          onDragStart={(e) => { e.dataTransfer.setData(CONDITION_DND_MIME, c.id); e.dataTransfer.effectAllowed = "copy"; }}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey) { toggleChecked(c.id); return; }
+            if (e.shiftKey) { rangeCheck(c.id); return; }
+            onActivate(c.id);
+          }}
+          onDoubleClick={() => onLocate(c.id)}
+          title={reassigning ? "Move the selected takeoff to this assembly" : "Click to measure with this assembly · double-click to find it on the plan"}>
+          <span className="vt-dot" style={{ background: c.color || "#888" }} />
+          <span className="vt-name">{c.finish_tag || "Untitled"}{(c.multiplier || 1) !== 1 ? <span className="vt-mult">×{c.multiplier}</span> : null}</span>
+          <button type="button" className="vt-exp" onClick={toggle} aria-expanded={open} aria-label={open ? `Hide ${c.finish_tag} details` : `Show ${c.finish_tag} details`} title={open ? "Hide details" : "Show details"}>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" style={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
+        </div>
+        {open && (
+          <div className="vt-body" onClick={(e) => e.stopPropagation()}>
+            <div className="vt-qty">
+              <span>{q(here) || "Not measured on this sheet"}</span>
+              {pr && q(pr) !== q(here) && <span className="vt-muted">Whole project: {q(pr) || "0"}</span>}
+              {c.spec?.description && <span className="vt-muted">{c.spec.description}</span>}
+            </div>
+            <div className="vt-actions">
+              <button type="button" onClick={() => onToggleHidden(c.id, false)} aria-pressed={hidden}>{hidden ? "Show on plan" : "Hide on plan"}</button>
+              <button type="button" onClick={() => onLocate(c.id)}>Find on plan</button>
+              <button type="button" onClick={() => onOpenDetails(c.id)}>Materials{c.materials?.length ? ` (${c.materials.length})` : ""}</button>
+              <button type="button" className="vt-danger" onClick={() => onDeleteCondition(c.id)} title="Delete this assembly and its takeoffs">Delete</button>
+            </div>
+            {on && <ConditionAppearanceEditor cond={c} onUpdateCond={onUpdateCond} onSetCondParam={onSetCondParam} onAssignAttr={onAssignAttr} conditionColumns={conditionColumns} units={units}
+              compact onOpenDetails={() => onOpenDetails(c.id)} />}
+          </div>
+        )}
       </div>
     );
   };
@@ -1351,7 +1403,7 @@ function TakeoffsPanel({
     // docking beside it — a docked 240px+ column plus the canvas doesn't fit a
     // phone (the panel was covering the whole screen). Desktop docked layout
     // is unchanged. The header's » collapse button is the close affordance.
-    <div ref={rootRef} data-workspace-takeoffs data-dock-side={dockSide} style={overlay
+    <div ref={rootRef} data-workspace-takeoffs data-dock-side={dockSide} className={onOpenDetails ? "vt-panel" : undefined} style={overlay
       ? { position: "absolute", top: 0, [dockSide === "left" ? "left" : "right"]: 0, bottom: 0, width: "min(100%, 420px)", zIndex: Z.drawer, boxShadow: "var(--shadow-pop)", display: "flex", background: "var(--paper-bright)", borderLeft: "1px solid var(--ink-faint)", fontSize: 12.5 }
       : { width, order: dockSide ? dockSide === "left" ? -11 : 11 : undefined, flexShrink: 0, display: "flex", background: "var(--paper-bright)", borderLeft: "1px solid var(--ink-faint)", fontSize: 12.5 }}>
       {!overlay && !layoutLocked && <div onPointerDown={onResizeDown} onPointerMove={onResizeMove} onPointerUp={onResizeEnd}
@@ -1427,7 +1479,7 @@ function TakeoffsPanel({
               )}
               {/* groupVisibleItems: a collapsed group still renders its
                   ACTIVE row (see the shared rule above visibleCondOrder) */}
-              {groupVisibleItems(g).map(({ c }) => (simple ? renderSimpleRow(c) : renderCondRow(c)))}
+              {groupVisibleItems(g).map(({ c }) => (simple ? renderSimpleRow(c) : onOpenDetails ? renderCleanRow(c) : renderCondRow(c)))}
             </React.Fragment>
           ))}
           {searchMiss && <div style={{ padding: "12px", color: "var(--ink-muted)" }}>No conditions match “{condQuery}”.</div>}
@@ -1460,7 +1512,7 @@ function TakeoffsPanel({
                     <button onClick={() => { setAddOpen(false); setAddQuery(""); onAddCondition(); }} style={{ width: "100%", padding: "7px 10px", border: "none", background: "var(--paper-cream)", cursor: "pointer", fontSize: 12.5, color: "var(--ink)", fontWeight: 600 }}>+ New assembly</button>
                   </div>
                 )}
-                {onOpenAssemblies && <button onClick={onOpenAssemblies} style={{ marginTop: 6, width: "100%", padding: "6px 10px", borderRadius: 0, border: "1px solid var(--ink-faint)", background: "transparent", cursor: "pointer", fontSize: 12.5, color: "var(--ink)" }}>Heights, drywall &amp; insulation →</button>}
+                {onOpenAssemblies && <button onClick={onOpenAssemblies} style={{ marginTop: 6, width: "100%", padding: "6px 10px", borderRadius: 0, border: "1px solid var(--ink-faint)", background: "transparent", cursor: "pointer", fontSize: 12.5, color: "var(--ink)" }}>{onOpenDetails ? "Estimate details →" : <>Heights, drywall &amp; insulation →</>}</button>}
                 {usedCondIds && (unlisted.length > 0 || showAllConds) && (
                   <button onClick={() => setShowAllConds((v) => !v)} style={{ marginTop: 6, width: "100%", padding: "3px 6px", border: "none", background: "transparent", cursor: "pointer", fontSize: 11, color: "var(--ink-muted)", textDecoration: "underline" }}>
                     {showAllConds ? "Show only the assemblies on this takeoff" : `Show all ${conditions.length} project assemblies`}
