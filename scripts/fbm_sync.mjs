@@ -86,6 +86,21 @@ const USER_FIELDS = ['input[type="email"]', 'input[autocomplete="username"]', 'i
 const PASS_FIELDS = ['input[type="password"]'];
 const CODE_FIELDS = ['input[autocomplete="one-time-code"]', 'input[name*="otp" i]', 'input[id*="otp" i]', 'input[name*="code" i]', 'input[id*="code" i]', 'input[name*="verif" i]', 'input[id*="verif" i]', 'input[name*="passcode" i]'];
 
+// Prompts that sit on top of the page: myFBM's "Switching to Canada" (the
+// account is with FBM Canada: switch), and cookie banners (decline what isn't
+// needed). Called after every page change.
+async function clearPrompts() {
+  for (let i = 0; i < 3; i++) {
+    const sw = page.getByRole("button", { name: /^switch to (canada|the us|us|united states)/i });
+    if (await visible(sw)) { progress("Switching to FBM Canada"); await sw.first().click().catch(() => {}); await settle(); await page.waitForTimeout(1000); continue; }
+    const cookie = page.getByRole("button", { name: /^(reject all|decline|reject|necessary only|only necessary)/i });
+    if (await visible(cookie)) { await cookie.first().click().catch(() => {}); await page.waitForTimeout(400); continue; }
+    break;
+  }
+}
+// where myFBM ended up (the Canadian site after a switch)
+const here = () => { try { return new URL(page.url()).origin + "/"; } catch { return START; } };
+
 async function signedIn() {
   if (await visible(page.getByRole("button", { name: /sign out|log ?out/i }))) return true;
   if (await visible(page.getByRole("link", { name: /sign out|log ?out|my account|my lists/i }))) return true;
@@ -103,6 +118,7 @@ async function signIn() {
   progress("Opening myFBM");
   await page.goto(START, { waitUntil: "domcontentloaded" }).catch((e) => fail(`Couldn't open myfbm.com (${String(e.message).split("\n")[0].replace(/^page\.goto:\s*/, "")}).`));
   await settle();
+  await clearPrompts();
   if (await signedIn()) return;
   if (!USER || !PASS) await fail("Add your myFBM username and password in Settings → myFBM first.");
   progress("Signing in");
@@ -123,6 +139,15 @@ async function signIn() {
   await clickSubmit();
   await settle();
   await page.waitForTimeout(1500);
+  await clearPrompts();
+  // the switch to FBM Canada can land on that site's own sign-in: once more
+  if ((await firstVisible(PASS_FIELDS)) && !(await signedIn())) {
+    progress("Signing in to FBM Canada");
+    const u2 = await firstVisible(USER_FIELDS);
+    if (u2) await u2.fill(USER);
+    const p2 = await firstVisible(PASS_FIELDS);
+    if (p2) { await p2.fill(PASS); await clickSubmit(); await settle(); await page.waitForTimeout(1500); await clearPrompts(); }
+  }
   // a sign-in code (text or email)
   const codeBox = await firstVisible(CODE_FIELDS);
   if (codeBox && !(await signedIn())) {
@@ -143,8 +168,9 @@ async function signIn() {
     await clickSubmit();
     await settle();
     await page.waitForTimeout(1500);
+    await clearPrompts();
   }
-  if (await firstVisible(PASS_FIELDS)) {
+  if ((await firstVisible(PASS_FIELDS)) && !(await signedIn())) {
     const err = (await page.locator("body").innerText().catch(() => "")).split("\n").find((l) => /incorrect|invalid|wrong|locked|try again/i.test(l));
     await fail(err ? `myFBM said: ${err.trim()}` : "Still on the sign-in page — check the username and password in Settings.");
   }
@@ -225,11 +251,12 @@ async function scrollAll() {
 async function openList() {
   progress("Opening your lists");
   const link = page.getByRole("link", { name: /my lists|^lists$|saved lists/i });
-  if (await visible(link)) { await link.first().click(); await settle(); }
+  if (await visible(link)) { await link.first().click(); await settle(); await clearPrompts(); }
   else {
     for (const u of ["my-lists", "lists", "account/lists", "account/my-lists", "mylists"]) {
-      const r = await page.goto(new URL(u, START).href, { waitUntil: "domcontentloaded" }).catch(() => null);
+      const r = await page.goto(new URL(u, here()).href, { waitUntil: "domcontentloaded" }).catch(() => null);
       await settle();
+      await clearPrompts();
       if (r && r.ok() && /list/i.test(await page.title() + (await page.locator("h1, h2").first().innerText().catch(() => "")))) break;
     }
   }
@@ -249,7 +276,7 @@ async function openList() {
 const SEARCH_BOX = ['input[type="search"]', 'input[name*="search" i]', 'input[id*="search" i]', 'input[placeholder*="search" i]', 'input[aria-label*="search" i]', 'input[name="q"]'];
 async function searchOne(q) {
   let box = await firstVisible(SEARCH_BOX);
-  if (!box) { await page.goto(START, { waitUntil: "domcontentloaded" }); await settle(); box = await firstVisible(SEARCH_BOX); }
+  if (!box) { await page.goto(here(), { waitUntil: "domcontentloaded" }); await settle(); await clearPrompts(); box = await firstVisible(SEARCH_BOX); }
   if (!box) throw new Error("Couldn't find myFBM's search box.");
   await box.fill("");
   await box.fill(q);
