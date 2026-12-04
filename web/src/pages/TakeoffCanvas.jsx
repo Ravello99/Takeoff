@@ -277,6 +277,7 @@ const NOTE_INCLUDE = new Set(["fur_existing", "patch_repair", "new_board_on_exis
 const NOTE_EXCLUDE = new Set(["exclude", "demo"]);
 import { findScheduleOnPage } from "../lib/scheduleFinder";
 import { api as vanguardApi, onTransfer } from "../lib/vanguardApi.js";
+import ProposalPage from "../components/vanguard/ProposalPage.jsx";
 import ScheduleReader from "../components/vanguard/ScheduleReader.jsx";
 import DrawingProgress from "../components/vanguard/DrawingProgress.jsx";
 
@@ -440,7 +441,8 @@ export default function TakeoffCanvas() {
   const [aiEnabled, setAiEnabled] = useState(false);
   const schedCacheRef = useRef(new Map());   // sheet key → { label, score, text, heading } — a page is searched once per session
   const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Assemblies page
-  const [projAsmFocus, setProjAsmFocus] = useState(null); // the assembly the Estimate details page opens on (from a takeoff card)
+  const [projAsmFocus, setProjAsmFocus] = useState(null);
+  const [proposalOpen, setProposalOpen] = useState(false);   // the proposal generator (server projects) // the assembly the Estimate details page opens on (from a takeoff card)
   const [aiChatOpen, setAiChatOpen] = useState(false);     // Ask AI — the project chat
   const [ceilGrid, setCeilGrid] = useState(null);       // AI tools → Ceiling grid: { key, upp, rooms: [{ id, label, tag, tile, polyFt, polyPx, theta, mode, detected, note, holes }], reuse, sel }
   const [wallFind, setWallFind] = useState(null);       // Find walls review: { key, walls, map: tag → condition id | "", off: Set<wall id> }
@@ -11528,7 +11530,7 @@ export default function TakeoffCanvas() {
         simple={simple}
         onProjects={store.kind === "server" ? closeProject : undefined}
         onAssemblies={store.kind === "server" ? () => window.open("/assemblies", "_blank", "noopener") : undefined}
-        onPremium={undefined} onReport={() => setShowReport(true)} onFocus={toggleFocusMode} onClassic={() => workspacePrefs.setEnabled(false)}
+        onPremium={undefined} onReport={() => setShowReport(true)} onProposal={store.projectId ? () => setProposalOpen(true) : null} onFocus={toggleFocusMode} onClassic={() => workspacePrefs.setEnabled(false)}
         onControls={() => setWorkspaceControlsOpen((v) => !v)} controlsOpen={workspaceControlsOpen} onSearch={() => setWorkspaceSearchOpen(true)}
         pinControl={pinButton}
         panelTools={<div className="calm-panel-tools" role="group" aria-label="Quantity and review tools">
@@ -14758,6 +14760,10 @@ export default function TakeoffCanvas() {
           }}
           onClose={() => setAiChatOpen(false)}
         />
+      )}
+      {proposalOpen && store.projectId && (
+        <ProposalPage projectId={store.projectId} projectName={projectName} clientInfo={clientInfo}
+          conditions={conditions} shapes={shapes} onClose={() => setProposalOpen(false)} />
       )}
       {projAsmOpen && !showReport && (
         <ProjectAssemblies

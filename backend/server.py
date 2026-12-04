@@ -248,7 +248,7 @@ INDUSTRIES = ("multi_family", "commercial", "industrial", "institutional")
 POSITIONS_MAX = 60
 COMPANY_KEYS = ("company_name", "company_address", "company_phone", "company_email", "company_web",
                 "company_tax_label", "company_tax_rate", "company_rate", "company_valid_days",
-                "company_notes", "company_exclusions", "company_intro", "company_closing", "company_logo")
+                "company_notes", "company_exclusions", "company_intro", "company_closing", "company_logo", "company_markup")
 
 
 # ── passwords & tokens ──────────────────────────────────────────────────────

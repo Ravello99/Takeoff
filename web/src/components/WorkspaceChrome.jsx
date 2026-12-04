@@ -13,7 +13,7 @@ const AI_TIP = {
 };
 
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
-  onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onFocus, onClassic,
+  onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onProposal = null, onFocus, onClassic,
   onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false, aiStatus = "off", onAiChat = null, aiChatOpen = false }) {
   // One calm header in every mode: where you are, the three places you go
   // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
@@ -45,7 +45,8 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
         <button type="button" onClick={onSearch} className="calm-search-trigger" title="Find a tool, sheet or action"><Icon name="search" size={16} /><span>Search</span><kbd>{keyText("⌘K")}</kbd></button>
         <button type="button" onClick={onOpen} title="Add plans — PDF, image, or a .zip plan set (or drop them on the canvas)"><Icon name="plus" size={16} /><span>Add plans</span></button>
         {presence}
-        <button type="button" onClick={onReport} className="calm-report" data-tour="report"><Icon name="document" size={16} />Report</button>
+        <button type="button" onClick={onReport} className={onProposal ? "" : "calm-report"} data-tour="report"><Icon name="document" size={16} />Report</button>
+        {onProposal && <button type="button" onClick={onProposal} className="calm-report" title="Proposal — written from this takeoff, edited, then printed or saved"><Icon name="document" size={16} />Proposal</button>}
         <div className="vg-more" ref={moreRef}>
           <button type="button" aria-expanded={moreOpen} onClick={() => setMoreOpen((v) => !v)} title="Files, review, markups, layout and help">More<span className="vg-more-caret">▾</span>{!simple && (running || pending > 0) ? <span className="calm-badge">{running ? "•" : pending}</span> : null}</button>
           {moreOpen && <div className="vg-more-panel" role="dialog" aria-label="More">

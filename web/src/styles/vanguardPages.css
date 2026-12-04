@@ -123,3 +123,5 @@
 .vp-industry label { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--vp-line); border-radius: 8px; cursor: pointer; font-size: 14px; }
 .vp-industry label.is-on { border-color: var(--vp-navy); background: #EEF3FF; }
 .vp-industry input { accent-color: var(--vp-navy); }
+.vp-field textarea { padding: 9px 11px; border: 1px solid var(--vp-line); border-radius: 8px; font: 400 14px/1.45 inherit; resize: vertical; }
+.vp-link { border: none; background: none; color: #1D4ED8; cursor: pointer; font: 600 13px inherit; padding: 0; }

@@ -1,0 +1,39 @@
+/* Vanguard proposal generator — light, roomy, like the other project pages */
+.pp-root { position: fixed; inset: 0; z-index: 60; background: #F4F5F7; display: flex; flex-direction: column; color: #1C2430;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.pp-loading { margin: auto; color: #5E6878; }
+.pp-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 22px; background: #fff; border-bottom: 1px solid #DDE2EA; }
+.pp-head h2 { margin: 0; font-size: 20px; }
+.pp-muted { color: #5E6878; margin: 2px 0 0; }
+.pp-small { font-size: 12.5px; }
+.pp-status { margin-left: 8px; color: #14532D; font-weight: 600; }
+.pp-actions { display: flex; gap: 8px; align-items: center; }
+.pp-btn { padding: 8px 14px; border-radius: 8px; border: 1px solid #DDE2EA; background: #fff; font: 600 14px/1 inherit; cursor: pointer; color: #1C2430; }
+.pp-btn:hover { background: #F0F2F6; }
+.pp-primary { background: #0B2556; border-color: #0B2556; color: #fff; }
+.pp-primary:hover { background: #142f66; }
+.pp-x { border: none; background: none; font-size: 26px; line-height: 1; cursor: pointer; color: #5E6878; padding: 0 4px; }
+.pp-error { margin: 8px 22px 0; color: #B42318; }
+.pp-warn { color: #92400E; background: #FEF3C7; border: 1px solid #FCD34D; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+.pp-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(380px, 520px) 1fr; }
+.pp-edit { overflow-y: auto; padding: 16px 22px 40px; border-right: 1px solid #DDE2EA; background: #fff; }
+.pp-edit section { padding: 6px 0 14px; border-bottom: 1px solid #EEF1F5; }
+.pp-edit h3 { font-size: 14px; margin: 10px 0 6px; }
+.pp-edit label { display: block; font-size: 12.5px; font-weight: 600; color: #3B4556; margin: 6px 0; }
+.pp-edit input, .pp-edit textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 7px 9px; border: 1px solid #DDE2EA; border-radius: 6px; font: 14px/1.4 inherit; color: #1C2430; background: #fff; }
+.pp-edit textarea { resize: vertical; }
+.pp-edit input:focus, .pp-edit textarea:focus { outline: 2px solid #8AB4FF; border-color: #0B2556; }
+.pp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pp-row { display: flex; align-items: center; gap: 10px; }
+.pp-row h3 { margin-right: auto; }
+.pp-section { margin: 8px 0 12px; }
+.pp-title { font-weight: 700 !important; }
+.pp-link { border: none; background: none; color: #1D4ED8; cursor: pointer; font: 600 13px inherit; padding: 4px 0; white-space: nowrap; }
+.pp-danger { color: #B42318; }
+.pp-check { display: inline-flex !important; align-items: center; gap: 6px; font-weight: 500 !important; margin: 0 !important; }
+.pp-check input { width: auto; display: inline; margin: 0; }
+.pp-price { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; align-items: center; font-size: 14px; margin-bottom: 8px; }
+.pp-price input { display: inline-block; }
+.pp-preview { overflow: auto; padding: 22px; display: flex; justify-content: center; }
+.pp-preview iframe { width: 8.5in; min-height: 11in; height: calc(100% - 4px); background: #fff; border: 1px solid #DDE2EA; box-shadow: 0 4px 18px rgba(16, 24, 40, .08); }
+@media (max-width: 1100px) { .pp-body { grid-template-columns: 1fr; } .pp-preview { display: none; } }

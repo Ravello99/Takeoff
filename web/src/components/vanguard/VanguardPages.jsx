@@ -501,6 +501,86 @@ function AISettings() {
   );
 }
 
+// A team member's position (shown under their name on proposals): a common
+// title from the list, or typed.
+export const POSITIONS = ["Jr. Estimator", "Estimator", "Sr. Estimator", "Chief Estimator", "Project Manager", "Project Coordinator", "Site Supervisor", "Operations Manager", "General Manager", "Owner"];
+function PositionField({ value, onSave, name }) {
+  const [v, setV] = useState(value);
+  useEffect(() => setV(value), [value]);
+  const id = `pos-${name.replace(/\W+/g, "")}`;
+  return (
+    <>
+      <input list="vp-positions" value={v} placeholder="Position…" aria-label={`Position of ${name}`} id={id}
+        onChange={(e) => setV(e.target.value)} onBlur={() => { if (v.trim() !== value) onSave(v.trim()); }}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+        style={{ width: 170, padding: "6px 8px", border: "1px solid var(--vp-line)", borderRadius: 6, font: "inherit" }} />
+      <datalist id="vp-positions">{POSITIONS.map((p) => <option key={p} value={p} />)}</datalist>
+    </>
+  );
+}
+
+// Company profile: the letterhead, contact line, logo and the standard wording
+// every proposal starts from (rate, validity, notes, exclusions).
+function CompanySettings() {
+  const [f, setF] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState("");
+  const load = useCallback(() => api("GET", "/api/settings/company").then((c) => setF({ company_name: "Vanguard Drywall & Acoustics", company_tax_label: "HST", company_valid_days: "15", company_rate: "85", ...Object.fromEntries(Object.entries(c).filter(([, v]) => v !== "")) })), []);
+  useEffect(() => { load(); }, [load]);
+  const save = useSubmit(async () => {
+    setMsg("");
+    await api("PUT", "/api/settings/company", { json: f });
+    setMsg("Saved. New proposals start from this.");
+  });
+  if (!f) return null;
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const pickLogo = (file) => {
+    if (!file) return;
+    if (file.size > 280000) { setMsg("That logo is large — use one under 280 KB (PNG or JPG)."); return; }
+    const r = new FileReader();
+    r.onload = () => setF((x) => ({ ...x, company_logo: String(r.result) }));
+    r.readAsDataURL(file);
+  };
+  return (
+    <section className="vp-panel">
+      <div className="vp-panel-head">
+        <h2>Company profile</h2>
+        <span className="vp-muted vp-small">Letterhead and standard wording for proposals</span>
+        <button className="vp-btn vp-ghost" onClick={() => setOpen((v) => !v)}>{open ? "Hide" : "Edit"}</button>
+      </div>
+      {open && (
+        <form className="vp-form vp-mailform" onSubmit={save.submit}>
+          <div className="vp-mailgrid">
+            <Field label="Company name" value={f.company_name || ""} onChange={set("company_name")} />
+            <Field label="Address" value={f.company_address || ""} onChange={set("company_address")} />
+            <Field label="Phone" value={f.company_phone || ""} onChange={set("company_phone")} />
+            <Field label="Email" value={f.company_email || ""} onChange={set("company_email")} />
+            <Field label="Website" value={f.company_web || ""} onChange={set("company_web")} />
+            <Field label="Tax (shown after the total)" value={f.company_tax_label || ""} onChange={set("company_tax_label")} placeholder="HST" />
+            <Field label="Hourly rate for extra work ($)" value={f.company_rate || ""} onChange={set("company_rate")} inputMode="decimal" />
+            <Field label="Quote valid for (days)" value={f.company_valid_days || ""} onChange={set("company_valid_days")} inputMode="numeric" />
+            <Field label="Default markup (%)" value={f.company_markup || ""} onChange={set("company_markup")} inputMode="decimal" placeholder="0" />
+          </div>
+          <label className="vp-field"><span>Logo</span>
+            <span style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              {f.company_logo && <img src={f.company_logo} alt="" style={{ maxHeight: 40, maxWidth: 160 }} />}
+              <input type="file" accept="image/png,image/jpeg,image/svg+xml" onChange={(e) => pickLogo(e.target.files?.[0])} />
+              {f.company_logo && <button type="button" className="vp-link" onClick={() => setF({ ...f, company_logo: "" })}>Remove</button>}
+            </span>
+          </label>
+          <label className="vp-field"><span>Standard notes (one per line; {"{rate}"} and {"{days}"} fill in)</span>
+            <textarea rows={6} value={f.company_notes || ""} onChange={set("company_notes")} placeholder="Leave blank for the built-in list" /></label>
+          <label className="vp-field"><span>Standard exclusions (one per line)</span>
+            <textarea rows={6} value={f.company_exclusions || ""} onChange={set("company_exclusions")} placeholder="Leave blank for the built-in list" /></label>
+          {save.error && <p className="vp-error">{save.error}</p>}
+          {msg && <p className="vp-ok">{msg}</p>}
+          <div className="vp-row"><button className="vp-btn vp-primary" disabled={save.busy}>Save</button></div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 // myFBM price sync: the account the server signs in with, and the saved list
 // it reads (Materials → Update from myFBM). The password is stored on this
 // server only and never sent back to the browser.
@@ -682,6 +762,7 @@ function TeamPage({ user, emailEnabled, onEmailChanged }) {
 
       <section className="vp-panel">
         <h2>People with access</h2>
+        <p className="vp-muted vp-small">Positions show under the signer's name on proposals.</p>
         <table className="vp-table"><tbody>
           {users.map((u) => (
             <tr key={u.id} className={u.active ? "" : "vp-off"}>
@@ -690,6 +771,9 @@ function TeamPage({ user, emailEnabled, onEmailChanged }) {
                 <select value={u.role} disabled={u.id === user.id} onChange={(e) => patch(u, { role: e.target.value })} aria-label={`Access for ${u.name}`}>
                   <option value="user">Team member</option><option value="admin">Admin</option>
                 </select>
+              </td>
+              <td>
+                <PositionField value={u.position || ""} onSave={(position) => patch(u, { position })} name={u.name} />
               </td>
               <td className="vp-right">{u.id !== user.id && u.active && (
                 <button className="vp-btn vp-ghost" onClick={async () => {
@@ -714,6 +798,7 @@ function TeamPage({ user, emailEnabled, onEmailChanged }) {
         )}
       </section>
 
+      <CompanySettings />
       <EmailSettings onChanged={onEmailChanged} />
       <AISettings />
       <FbmSettings />
