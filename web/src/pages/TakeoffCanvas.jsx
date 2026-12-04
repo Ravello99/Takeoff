@@ -235,7 +235,7 @@ import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from
 import { cleanupSheet, CLEAN_GROUPS } from "../lib/sheetCleanup";
 import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
-import { boxText, sheetNumberFrom, guessSheetInfo, cleanBoxText } from "../lib/sheetIndex";
+import { boxText, sheetNumberFrom, guessSheetInfo, cleanBoxText, boxCandidates, cornerSheetNumber } from "../lib/sheetIndex";
 import { ocrCacheKey } from "../lib/ocr/pageCache";
 import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
@@ -7012,29 +7012,33 @@ export default function TakeoffCanvas() {
   // small, so it's a second or two.
   const ocrBoxMissRef = useRef("");   // why the last box read couldn't run, for the naming summary
   async function ocrBoxText(key, box) {
-    if (!box || isStitchKey(key)) return "";
-    if (!ocrEnabled()) { ocrBoxMissRef.current = "the on-device text reader is turned off"; return ""; }
+    const got = await ocrBoxToks(key, box);
+    return got ? boxText(got.toks, got.vp.width, got.vp.height, box) : "";
+  }
+  // the words the text reader finds in a box, in page points ({toks, vp}), or null
+  async function ocrBoxToks(key, box, sharper = 2) {
+    if (!box || isStitchKey(key)) return null;
+    if (!ocrEnabled()) { ocrBoxMissRef.current = "the on-device text reader is turned off"; return null; }
     try {
       const a = await ocrAvailability();
       if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) {
         ocrBoxMissRef.current = a?.state === "uninstalled" ? "the text reader's model isn't installed on the server (the build's OCR step didn't run)" : a?.state === "error" ? `the text reader failed to start (${a.message || "error"})` : "the text reader is turned off";
-        return "";
+        return null;
       }
       const { file, page: pg } = parseSheetKey(key);
       const page = await (await docFor(file)).getPage(pg);
       const vp = page.getViewport({ scale: 1 });
       // read sharper than the page view: title-block lettering is small
-      const pad = 0.004, rs = RENDER_SCALE * 2;
+      const pad = 0.004, rs = RENDER_SCALE * sharper;
       const rect = {
         x0: Math.max(0, Math.min(box[0], box[2]) - pad) * vp.width * rs, y0: Math.max(0, Math.min(box[1], box[3]) - pad) * vp.height * rs,
         x1: Math.min(1, Math.max(box[0], box[2]) + pad) * vp.width * rs, y1: Math.min(1, Math.max(box[1], box[3]) + pad) * vp.height * rs,
       };
       const r = await pageReader.readBox({ file, rs, rect, getPage: async () => page });
-      if (!r.ok) { ocrBoxMissRef.current = `the text reader stopped (${r.message || r.status})`; return ""; }
-      if (!r.lines.length) return "";
+      if (!r.ok) { ocrBoxMissRef.current = `the text reader stopped (${r.message || r.status})`; return null; }
       const toks = r.lines.filter((w) => w.str && w.str.trim()).map((w) => ({ str: w.str, x: w.x / rs, y: w.y / rs, h: w.h / rs, w: w.w / rs }));
-      return boxText(toks, vp.width, vp.height, box);
-    } catch { return ""; }
+      return { toks, vp };
+    } catch { return null; }
   }
   async function openTitleBox() {
     const keys = [];
@@ -7063,6 +7067,10 @@ export default function TakeoffCanvas() {
       }
       const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return force || !si || !(si.kind || si.number || si.title); });   // a rotation-only entry is not an index yet
       const tb = tbNow;
+      // the sheet the boxes were drawn on, for sheets of other sizes
+      let sample = null;
+      try { if (tb.sample) { const sp = parseSheetKey(tb.sample); const v = (await (await docFor(sp.file)).getPage(sp.page)).getViewport({ scale: 1 }); sample = { w: Math.round(v.width), h: Math.round(v.height) }; } } catch { /* fractions only */ }
+      const fitBySize = new Map();   // "WxH" → which guess read a number on that size
       ocrBoxMissRef.current = "";
       let named = 0;
       const blank = [];
@@ -7071,13 +7079,32 @@ export default function TakeoffCanvas() {
         const k = todo[i];
         try {
           // the text layer in the outlined spots, else the on-device text reader
-          const { toks, vp } = await pageToks(k);
           // (labels like "Drawing:" are dropped; a box that held only a label
-          // is read again by the text reader)
-          let num = tb.number ? sheetNumberFrom(boxText(toks, vp.width, vp.height, tb.number)) : "";
-          let title = tb.title ? cleanBoxText(boxText(toks, vp.width, vp.height, tb.title)) : "";
-          if (tb.number && !num) num = sheetNumberFrom(await ocrBoxText(k, tb.number)) || "";
-          if (tb.title && title.replace(/[^A-Za-z]/g, "").length < 3) title = cleanBoxText(await ocrBoxText(k, tb.title)) || title;
+          // is read again by the text reader). A sheet of another size tries
+          // the boxes kept at the same distance from its right and bottom edges.
+          const { toks, vp } = await pageToks(k);
+          const size = { w: Math.round(vp.width), h: Math.round(vp.height) };
+          const sizeKey = `${size.w}x${size.h}`;
+          const fit = (b, i) => (b ? boxCandidates(b, sample, size)[i] || b : null);
+          const known = fitBySize.get(sizeKey);
+          const tries = known != null ? [known] : boxCandidates(tb.number || tb.title, sample, size).map((_, i) => i);
+          let num = "", title = "", used = tries[0];
+          for (const i of tries) {
+            const nb = fit(tb.number, i), ttb = fit(tb.title, i);
+            num = nb ? sheetNumberFrom(boxText(toks, vp.width, vp.height, nb)) : "";
+            if (nb && !num) num = sheetNumberFrom(await ocrBoxText(k, nb)) || "";
+            title = ttb ? cleanBoxText(boxText(toks, vp.width, vp.height, ttb)) : "";
+            if (ttb && title.replace(/[^A-Za-z]/g, "").length < 3) title = cleanBoxText(await ocrBoxText(k, ttb)) || title;
+            used = i;
+            if (num || (!tb.number && title)) { fitBySize.set(sizeKey, i); break; }
+          }
+          // no number in any guess: the largest sheet-number-looking lettering
+          // in the bottom-right corner (text layer, else the text reader)
+          if (tb.number && !num) {
+            num = cornerSheetNumber(toks, vp.width, vp.height);
+            if (!num) { const c = await ocrBoxToks(k, [0.6, 0.6, 1, 1], 1); if (c) num = cornerSheetNumber(c.toks, c.vp.width, c.vp.height); }
+            if (num && used !== 0) title = "";   // that title came from a guess that missed
+          }
           if (!num && !title) { blank.push(k); continue; }
           named++;
           const info = guessSheetInfo(num, title);

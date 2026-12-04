@@ -141,3 +141,41 @@ function titleCase(s: string): string {
     .replace(/\b(Rcp|Id|Hvac|Mep|Ul|Stc)\b/g, (w) => w.toUpperCase())
     .replace(/\b(And|Of|The|To|At|In|On|For)\b/g, (w, _a, i) => (i ? w.toLowerCase() : w));
 }
+
+// ── one outline, sheets of other sizes ──
+// The boxes are 0–1 of the sheet they were drawn on. A sheet of another size
+// (or margins) puts its title block elsewhere in those terms; title blocks sit
+// a fixed distance from the right and bottom edges, so the other guesses keep
+// that distance — in points, or scaled when the whole sheet was plotted
+// smaller or larger. The first guess whose number box reads a sheet number wins.
+export interface PageSize { w: number; h: number }
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+export function boxCandidates(box: NormBox, sample: PageSize | null | undefined, page: PageSize): NormBox[] {
+  const out: NormBox[] = [box];
+  if (!sample || !sample.w || !sample.h || !page.w || !page.h) return out;
+  if (Math.abs(sample.w - page.w) < 2 && Math.abs(sample.h - page.h) < 2) return out;
+  const fromEdge = (k: number): NormBox => {
+    const fx = (v: number) => clamp01(1 - (1 - v) * sample.w * k / page.w);
+    const fy = (v: number) => clamp01(1 - (1 - v) * sample.h * k / page.h);
+    return [fx(box[0]), fy(box[1]), fx(box[2]), fy(box[3])];
+  };
+  out.push(fromEdge(1));
+  const k = Math.min(page.w / sample.w, page.h / sample.h);
+  if (Math.abs(k - 1) > 0.02) out.push(fromEdge(k));
+  return out.filter((b, i) => out.findIndex((o) => o.every((v, j) => Math.abs(v - b[j]) < 0.003)) === i);
+}
+
+const SHEET_NO = /^[A-Z]{1,3}[-.]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?$/;
+/** The sheet number as the title block prints it: the largest lettering in
+ * the sheet's bottom-right corner that looks like one ("A002"). */
+export function cornerSheetNumber(tokens: Tok[], width: number, height: number): string {
+  let best: Tok | null = null;
+  for (const t of tokens) {
+    const s = String(t.str || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (!SHEET_NO.test(s) || !/\d/.test(s)) continue;
+    const cx = (t.x + (t.w || 0) / 2) / width, cy = (t.y - t.h / 2) / height;
+    if (cx < 0.6 || cy < 0.6) continue;
+    if (!best || t.h > best.h) best = t;
+  }
+  return best ? String(best.str).trim().toUpperCase().replace(/\s+/g, "") : "";
+}

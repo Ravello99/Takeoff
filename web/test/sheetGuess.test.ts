@@ -34,3 +34,22 @@ test("field labels are dropped from box text", () => {
   assert.equal(sheetNumberFrom("SHEET NO. A2.01"), "A2.01");
   assert.equal(sheetNumberFrom("Drawing:"), "");
 });
+
+import { boxCandidates, cornerSheetNumber } from "../src/lib/sheetIndex.ts";
+test("boxes follow the title block on a bigger sheet", () => {
+  const box: [number, number, number, number] = [0.9, 0.9, 0.95, 0.95];
+  assert.deepEqual(boxCandidates(box, { w: 2592, h: 1728 }, { w: 2592, h: 1728 }), [box]);
+  const c = boxCandidates(box, { w: 2592, h: 1728 }, { w: 3024, h: 2160 });
+  assert.equal(c.length, 3);
+  // 0.05 of 2592 from the right edge = 129.6 pt → on 3024 wide: 1 - 129.6/3024
+  assert.ok(Math.abs(c[1][2] - (1 - 129.6 / 3024)) < 1e-9);
+});
+test("the corner's big sheet number", () => {
+  const toks = [
+    { str: "A1", x: 100, y: 100, h: 8, w: 10 },          // a grid bubble up top
+    { str: "R1", x: 900, y: 980, h: 20, w: 20 },
+    { str: "A002", x: 800, y: 980, h: 30, w: 60 },
+    { str: "3051", x: 820, y: 900, h: 10, w: 30 },
+  ];
+  assert.equal(cornerSheetNumber(toks, 1000, 1000), "A002");
+});
