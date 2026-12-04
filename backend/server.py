@@ -231,7 +231,14 @@ CREATE TABLE IF NOT EXISTS wall_decisions (
   f TEXT NOT NULL, y INTEGER NOT NULL, p REAL, tag TEXT, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS resets (
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS proposals (
+  project_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at REAL NOT NULL, updated_by INTEGER);
 """
+INDUSTRIES = ("multi_family", "commercial", "industrial", "institutional")
+POSITIONS_MAX = 60
+COMPANY_KEYS = ("company_name", "company_address", "company_phone", "company_email", "company_web",
+                "company_tax_label", "company_tax_rate", "company_rate", "company_valid_days",
+                "company_notes", "company_exclusions", "company_intro", "company_closing", "company_logo")
 
 
 # ── passwords & tokens ──────────────────────────────────────────────────────
@@ -470,6 +477,11 @@ def read_sse_chat(res) -> dict:
 
 
 def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI_TIMEOUT) -> dict:
+    ind = ctx_industry()
+    if ind and body and isinstance(body.get("messages"), list) and body["messages"]:
+        note = (f"Context: this drawing set is a {INDUSTRY_LABELS.get(ind, ind).lower()} project "
+                "(typical assemblies, ceilings and finishes for that kind of building apply).")
+        body = {**body, "messages": [{"role": "system", "content": note}] + list(body["messages"])}
     """GET/POST JSON to the configured endpoint, e.g. https://<pod>-8000.proxy.runpod.net/v1"""
     import urllib.request
     import urllib.error
@@ -741,6 +753,18 @@ def fbm_daily_loop(app):
         time.sleep(600)
 
 
+# The project a request was made from (X-Vanguard-Project): its industry goes
+# into AI prompts as context and onto every ai_log / wall_decisions row, so the
+# training data can be split by job type.
+REQ_CTX = threading.local()
+INDUSTRY_LABELS = {"multi_family": "Multi-family residential", "commercial": "Commercial",
+                   "industrial": "Industrial", "institutional": "Institutional"}
+
+
+def ctx_industry() -> str:
+    return getattr(REQ_CTX, "industry", "") or ""
+
+
 AI_WARM_LOCK = threading.Lock()
 AI_WARM_FRESH = 40   # seconds: a ready ping this recent answers for everyone
 
@@ -884,13 +908,41 @@ class App:
         c = self.db()
         try:
             c.executescript(SCHEMA)
+            self.migrate(c)
         finally:
             c.close()
+
+    def migrate(self, c):
+        """Columns added after the first release, and one-time data changes."""
+        cols = lambda t: {r["name"] for r in c.execute(f"PRAGMA table_info({t})")}
+        if "industry" not in cols("projects"):
+            c.execute("ALTER TABLE projects ADD COLUMN industry TEXT NOT NULL DEFAULT ''")
+        if "position" not in cols("users"):
+            c.execute("ALTER TABLE users ADD COLUMN position TEXT NOT NULL DEFAULT ''")
+        for t in ("ai_log", "wall_decisions"):
+            if "industry" not in cols(t):
+                c.execute(f"ALTER TABLE {t} ADD COLUMN industry TEXT NOT NULL DEFAULT ''")
+            c.execute(f"CREATE TRIGGER IF NOT EXISTS {t}_industry AFTER INSERT ON {t} WHEN ctx_industry() != '' "
+                      f"BEGIN UPDATE {t} SET industry=ctx_industry() WHERE id=NEW.id; END")
+        # Dec 2026: assemblies come from the wall/ceiling schedule reader now —
+        # the company library of premade assemblies is cleared once (a copy is
+        # kept in data/backups/), and the app no longer seeds starters.
+        done = c.execute("SELECT value FROM settings WHERE key='migr_clear_templates'").fetchone()
+        if not done:
+            row = c.execute("SELECT json FROM library WHERE kind='templates'").fetchone()
+            if row and row["json"] not in ("null", "[]"):
+                bk = self.data / "backups"
+                bk.mkdir(parents=True, exist_ok=True)
+                (bk / f"assemblies-before-clear-{time.strftime('%Y%m%d-%H%M%S')}.json").write_text(row["json"])
+                c.execute("UPDATE library SET json='[]', updated_at=? WHERE kind='templates'", (time.time(),))
+            c.execute("INSERT INTO settings VALUES ('migr_clear_templates', ?)", (str(time.time()),))
+        c.commit()
 
     def db(self) -> sqlite3.Connection:
         c = sqlite3.connect(self.db_path, timeout=30)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA foreign_keys=ON")
+        c.create_function("ctx_industry", 0, ctx_industry)   # the triggers below stamp it on AI rows
         return c
 
     # blobs
@@ -907,7 +959,8 @@ class App:
 
 
 def user_json(u) -> dict:
-    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"], "active": bool(u["active"])}
+    return {"id": u["id"], "email": u["email"], "name": u["name"], "role": u["role"], "active": bool(u["active"]),
+            "position": (u["position"] if "position" in u.keys() else "") or ""}
 
 
 # ── HTTP handler ────────────────────────────────────────────────────────────
@@ -1039,6 +1092,14 @@ class Handler(BaseHTTPRequestHandler):
         parts = [urllib.parse.unquote(p) for p in path[len("/api/"):].split("/") if p != ""]
         self._pending = None
         c = self.app.db()
+        REQ_CTX.industry = ""
+        try:
+            proj = re.sub(r"[^a-f0-9]", "", self.headers.get("X-Vanguard-Project") or "")[:32]
+            if proj:
+                row = c.execute("SELECT industry FROM projects WHERE id=?", (proj,)).fetchone()
+                REQ_CTX.industry = (row["industry"] if row else "") or ""
+        except sqlite3.Error:
+            pass
         try:
             self._defer = True
             try:
@@ -1192,7 +1253,8 @@ class Handler(BaseHTTPRequestHandler):
                 admins = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1").fetchone()[0]
                 if admins <= 1:
                     raise ApiError(400, "You can't remove the last admin.")
-            c.execute("UPDATE users SET role=?, active=? WHERE id=?", (role, active, uid))
+            position = str(body.get("position", target["position"] if "position" in target.keys() else "") or "").strip()[:POSITIONS_MAX]
+            c.execute("UPDATE users SET role=?, active=?, position=? WHERE id=?", (role, active, position, uid))
             if not active:
                 c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
             return self.send_json(200, {"user": user_json(c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())})
@@ -1265,6 +1327,20 @@ class Handler(BaseHTTPRequestHandler):
                     v = normalize_ai_url(v)
                 c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
             return self.send_json(200, {"ok": True, "configured": ai_ready(get_settings(c))})
+        if p == ["settings", "company"] and m == "GET":
+            cfg = get_settings(c)   # anyone signed in: proposals use it
+            return self.send_json(200, {k: cfg.get(k, "") for k in COMPANY_KEYS})
+        if p == ["settings", "company"] and m == "PUT":
+            self.require_admin(c)
+            body = self.read_json()
+            for k in COMPANY_KEYS:
+                if k in body:
+                    v = str(body[k] or "")
+                    v = v[:400000] if k == "company_logo" else v[:8000]
+                    if k == "company_logo" and v and not v.startswith("data:image/"):
+                        raise ApiError(400, "The logo must be an image.")
+                    c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
+            return self.send_json(200, {"ok": True})
         if p == ["settings", "fbm"] and m == "GET":
             self.require_admin(c)
             cfg = get_settings(c)
@@ -1444,29 +1520,49 @@ class Handler(BaseHTTPRequestHandler):
               FROM projects pr LEFT JOIN users u ON u.id=pr.created_by WHERE pr.deleted=0 ORDER BY pr.updated_at DESC""").fetchall()
             return self.send_json(200, {"projects": [{
                 "id": r["id"], "name": r["name"], "creator": r["creator"] or "", "created_by": r["created_by"],
-                "created_at": r["created_at"], "updated_at": r["updated_at"], "plans": r["plans"],
+                "created_at": r["created_at"], "updated_at": r["updated_at"], "plans": r["plans"], "industry": r["industry"] or "",
                 "can_delete": me["role"] == "admin" or r["created_by"] == me["id"]} for r in rows]})
         if p == ["projects"] and m == "POST":
-            name = str(self.read_json().get("name", "")).strip()[:120]
+            body = self.read_json()
+            name = str(body.get("name", "")).strip()[:120]
             if not name:
                 raise ApiError(400, "Give the project a name.")
+            industry = str(body.get("industry") or "")
+            if industry and industry not in INDUSTRIES:
+                raise ApiError(400, "Unknown industry.")
             pid = secrets.token_hex(8)
             now = time.time()
-            c.execute("INSERT INTO projects VALUES (?,?,?,?,?,0)", (pid, name, me["id"], now, now))
-            return self.send_json(200, {"id": pid, "name": name})
+            c.execute("INSERT INTO projects (id, name, created_by, created_at, updated_at, deleted, industry) VALUES (?,?,?,?,?,0,?)",
+                      (pid, name, me["id"], now, now, industry))
+            return self.send_json(200, {"id": pid, "name": name, "industry": industry})
 
         if len(p) >= 2 and p[0] == "projects":
             pr = self.project_or_404(c, p[1])
             pid = pr["id"]
             rest = p[2:]
             if not rest and m == "GET":
-                return self.send_json(200, {"id": pid, "name": pr["name"]})
+                return self.send_json(200, {"id": pid, "name": pr["name"], "industry": pr["industry"] or ""})
             if not rest and m == "PATCH":
-                name = str(self.read_json().get("name", "")).strip()[:120]
+                body = self.read_json()
+                name = str(body.get("name", pr["name"])).strip()[:120]
                 if not name:
                     raise ApiError(400, "Give the project a name.")
-                c.execute("UPDATE projects SET name=?, updated_at=? WHERE id=?", (name, time.time(), pid))
-                return self.send_json(200, {"id": pid, "name": name})
+                industry = str(body.get("industry", pr["industry"]) or "")
+                if industry and industry not in INDUSTRIES:
+                    raise ApiError(400, "Unknown industry.")
+                c.execute("UPDATE projects SET name=?, industry=?, updated_at=? WHERE id=?", (name, industry, time.time(), pid))
+                return self.send_json(200, {"id": pid, "name": name, "industry": industry})
+            if rest == ["proposal"] and m == "GET":
+                row = c.execute("SELECT json, updated_at FROM proposals WHERE project_id=?", (pid,)).fetchone()
+                return self.send_json(200, {"proposal": json.loads(row["json"]) if row else None,
+                                            "updated_at": row["updated_at"] if row else None})
+            if rest == ["proposal"] and m == "PUT":
+                body = self.read_json()
+                if not isinstance(body.get("proposal"), dict):
+                    raise ApiError(400, "Invalid proposal.")
+                c.execute("INSERT INTO proposals VALUES (?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                          (pid, json.dumps(body["proposal"]), time.time(), me["id"]))
+                return self.send_json(200, {"ok": True})
             if not rest and m == "DELETE":
                 if me["role"] != "admin" and pr["created_by"] != me["id"]:
                     raise ApiError(403, "Only the person who created this project or an admin can delete it.")

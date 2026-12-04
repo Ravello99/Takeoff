@@ -9,9 +9,15 @@ export class ApiError extends Error {
   }
 }
 
+// The open project: sent with every request so the server can give the AI the
+// job type (industry) as context and tag its training data with it.
+let projectContext = "";
+export function setProjectContext(id) { projectContext = id || ""; }
+
 export async function api(method, path, { json, raw, signal } = {}) {
   const headers = {};
   if (method !== "GET") headers["X-Vanguard"] = "1";
+  if (projectContext) headers["X-Vanguard-Project"] = projectContext;
   let body;
   if (json !== undefined) { headers["Content-Type"] = "application/json"; body = JSON.stringify(json); }
   else if (raw !== undefined) { headers["Content-Type"] = "application/octet-stream"; body = raw; }

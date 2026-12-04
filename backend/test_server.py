@@ -516,3 +516,28 @@ class FbmDailyTest(unittest.TestCase):
     def test_a_failed_run_reports(self):
         rep = server.fbm_auto_apply(None, {"state": "error", "error": "No sign-in code was entered within 5 minutes."})
         self.assertIn("sign-in code", rep["error"])
+
+
+class MigrationTest(unittest.TestCase):
+    def test_library_cleared_once_with_backup_and_industry_stamped(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = server.App(Path(d), None)
+            c = app.db()
+            # pretend an old server: library filled, migration not run yet
+            c.execute("DELETE FROM settings WHERE key='migr_clear_templates'")
+            c.execute("INSERT INTO library VALUES ('templates', ?, 0)", (json.dumps([{"id": "t1", "name": "W1"}]),))
+            c.commit(); c.close()
+            app2 = server.App(Path(d), None)
+            c = app2.db()
+            self.assertEqual(c.execute("SELECT json FROM library WHERE kind='templates'").fetchone()["json"], "[]")
+            self.assertTrue(list((Path(d) / "backups").glob("assemblies-before-clear-*.json")))
+            # a second start leaves new assemblies alone
+            c.execute("UPDATE library SET json=? WHERE kind='templates'", (json.dumps([{"id": "t2"}]),)); c.commit(); c.close()
+            server.App(Path(d), None)
+            c = app2.db()
+            self.assertIn("t2", c.execute("SELECT json FROM library WHERE kind='templates'").fetchone()["json"])
+            server.REQ_CTX.industry = "commercial"
+            c.execute("INSERT INTO ai_log (kind, created_at) VALUES ('x', 0)"); c.commit()
+            server.REQ_CTX.industry = ""
+            self.assertEqual(c.execute("SELECT industry FROM ai_log").fetchone()["industry"], "commercial")
+            c.close()

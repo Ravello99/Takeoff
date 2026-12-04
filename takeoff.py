@@ -622,7 +622,8 @@ def cmd_ai_export(args) -> None:
             reviewed += final is not None
             f.write(_json.dumps({"id": r["id"], "kind": r["kind"], "image": f"images/{img.name}", "model": r["model"],
                                  "ai_answer": _json.loads(r["result"]) if r["result"] else None,
-                                 "corrected": final, "raw": r["raw"]}) + "\n")
+                                 "corrected": final, "raw": r["raw"],
+                                 "industry": r["industry"] if "industry" in r.keys() else ""}) + "\n")
             n += 1
     con.close()
     log(f"Exported {n} examples ({reviewed} reviewed by an estimator) to {out}")

@@ -12,7 +12,7 @@ import { Navigate, Route, Routes, useNavigate, useParams, useSearchParams, Link 
 import TakeoffCanvas from "../../pages/TakeoffCanvas.jsx";
 import { setActiveStore } from "../../lib/store.js";
 import { createServerStore } from "../../lib/serverStore.js";
-import { api, enc, onSignedOut } from "../../lib/vanguardApi.js";
+import { api, enc, onSignedOut, setProjectContext } from "../../lib/vanguardApi.js";
 import AssembliesPage from "./AssembliesPage.jsx";
 import MaterialsPage from "./MaterialsPage.jsx";
 import "../../styles/vanguardPages.css";
@@ -267,18 +267,48 @@ function PasswordDialog({ onClose }) {
 }
 
 // ── projects ────────────────────────────────────────────────────────────────
+// Projects are grouped by industry: the AI gets the job type as context, and
+// its training data is split by it (backend REQ_CTX).
+export const INDUSTRIES = [
+  ["multi_family", "Multi-Family Residential"],
+  ["commercial", "Commercial"],
+  ["industrial", "Industrial"],
+  ["institutional", "Institutional"],
+];
+const industryLabel = (id) => INDUSTRIES.find(([k]) => k === id)?.[1] || "Not sorted yet";
+
 function ProjectsPage({ user }) {
   const [projects, setProjects] = useState(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [tab, setTab] = useState(() => { try { return localStorage.getItem("vt_projects_tab") || "all"; } catch { return "all"; } });
   const [creating, setCreating] = useState(false);
-  const [renaming, setRenaming] = useState(null);
+  const [editing, setEditing] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const navigate = useNavigate();
   const load = useCallback(() => api("GET", "/api/projects").then((r) => setProjects(r.projects), (e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
-  const shown = useMemo(() => (projects || []).filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase())), [projects, query]);
-  const mine = shown.filter((p) => p.created_by === user.id).length;
+  const pickTab = (t) => { setTab(t); try { localStorage.setItem("vt_projects_tab", t); } catch { /* fine */ } };
+  const matching = useMemo(() => (projects || []).filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase())), [projects, query]);
+  const count = (id) => matching.filter((p) => (p.industry || "") === id).length;
+  const groups = [...INDUSTRIES, ["", "Not sorted yet"]]
+    .filter(([id]) => tab === "all" || tab === id)
+    .map(([id, label]) => [id, label, matching.filter((p) => (p.industry || "") === id)])
+    .filter(([id, , list]) => list.length || (tab === id && id));
+  const mine = matching.filter((p) => p.created_by === user.id).length;
+
+  const card = (p) => (
+    <article key={p.id} className="vp-card" onClick={() => navigate(`/project/${p.id}`)} tabIndex={0}
+      onKeyDown={(e) => { if (e.key === "Enter") navigate(`/project/${p.id}`); }}>
+      <div className="vp-card-icon" aria-hidden>▦</div>
+      <h3 title={p.name}>{p.name}</h3>
+      <p className="vp-muted vp-small">{p.plans} plan file{p.plans === 1 ? "" : "s"} · updated {when(p.updated_at)} · by {p.created_by === user.id ? "you" : p.creator || "—"}</p>
+      <div className="vp-card-actions vp-card-quiet" onClick={(e) => e.stopPropagation()}>
+        <button className="vp-link" onClick={() => setEditing(p)}>{p.industry ? "Edit" : "Sort…"}</button>
+        {p.can_delete && <button className="vp-link vp-danger" onClick={() => setDeleting(p)}>Delete</button>}
+      </div>
+    </article>
+  );
 
   return (
     <main className="vp-page">
@@ -290,9 +320,17 @@ function ProjectsPage({ user }) {
         <button className="vp-btn vp-primary vp-big" onClick={() => setCreating(true)}>+ New project</button>
       </div>
       {error && <p className="vp-error">{error}</p>}
-      {projects && projects.length > 0 && (
+      {projects && projects.length > 0 && (<>
+        <nav className="vp-tabs" aria-label="Industry">
+          {[["all", "All"], ...INDUSTRIES].map(([id, label]) => (
+            <button key={id} className={tab === id ? "is-on" : ""} onClick={() => pickTab(id)}>
+              {label}<span>{id === "all" ? matching.length : count(id)}</span>
+            </button>
+          ))}
+          {count("") > 0 && <button className={tab === "" ? "is-on" : ""} onClick={() => pickTab("")}>Not sorted<span>{count("")}</span></button>}
+        </nav>
         <input className="vp-search" placeholder="Search projects…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search projects" />
-      )}
+      </>)}
       {projects && projects.length === 0 && (
         <div className="vp-empty">
           <h2>No projects yet</h2>
@@ -300,26 +338,18 @@ function ProjectsPage({ user }) {
           <button className="vp-btn vp-primary vp-big" onClick={() => setCreating(true)}>+ Create your first project</button>
         </div>
       )}
-      <div className="vp-grid">
-        {shown.map((p) => (
-          <article key={p.id} className="vp-card" onClick={() => navigate(`/project/${p.id}`)} tabIndex={0}
-            onKeyDown={(e) => { if (e.key === "Enter") navigate(`/project/${p.id}`); }}>
-            <div className="vp-card-icon" aria-hidden>▦</div>
-            <h3 title={p.name}>{p.name}</h3>
-            <p className="vp-muted vp-small">{p.plans} plan file{p.plans === 1 ? "" : "s"} · updated {when(p.updated_at)} · by {p.created_by === user.id ? "you" : p.creator || "—"}</p>
-            <div className="vp-card-actions vp-card-quiet" onClick={(e) => e.stopPropagation()}>
-              <button className="vp-link" onClick={() => setRenaming(p)}>Rename</button>
-              {p.can_delete && <button className="vp-link vp-danger" onClick={() => setDeleting(p)}>Delete</button>}
-            </div>
-          </article>
-        ))}
-      </div>
-      {creating && <NameDialog title="New project" label="Project name" placeholder="e.g. Boss — Outlet Collection at Niagara" cta="Create project"
+      {groups.map(([id, label, list]) => (
+        <section key={id || "none"} className="vp-group">
+          {(tab === "all" || id === "") && <h2 className="vp-group-head">{label} <span className="vp-muted">{list.length}</span>{id === "" && <span className="vp-muted vp-small"> — choose an industry so the AI knows the job type</span>}</h2>}
+          {list.length ? <div className="vp-grid">{list.map(card)}</div> : <p className="vp-muted">No {label.toLowerCase()} projects yet.</p>}
+        </section>
+      ))}
+      {creating && <ProjectDialog title="New project" cta="Create project" initial={{ name: "", industry: tab !== "all" ? tab : "" }}
         onClose={() => setCreating(false)}
-        onSave={async (name) => { const r = await api("POST", "/api/projects", { json: { name } }); navigate(`/project/${r.id}`); }} />}
-      {renaming && <NameDialog title="Rename project" label="Project name" initial={renaming.name} cta="Save"
-        onClose={() => setRenaming(null)}
-        onSave={async (name) => { await api("PATCH", `/api/projects/${renaming.id}`, { json: { name } }); setRenaming(null); load(); }} />}
+        onSave={async (f) => { const r = await api("POST", "/api/projects", { json: f }); navigate(`/project/${r.id}`); }} />}
+      {editing && <ProjectDialog title="Edit project" cta="Save" initial={editing}
+        onClose={() => setEditing(null)}
+        onSave={async (f) => { await api("PATCH", `/api/projects/${editing.id}`, { json: f }); setEditing(null); load(); }} />}
       {deleting && <ConfirmDialog title="Delete project?" cta="Delete project"
         body={<>“{deleting.name}” will disappear for everyone. An admin can still recover it from the server's database if it was a mistake.</>}
         onClose={() => setDeleting(null)}
@@ -328,15 +358,22 @@ function ProjectsPage({ user }) {
   );
 }
 
-function NameDialog({ title, label, initial = "", placeholder, cta, onSave, onClose }) {
-  const [name, setName] = useState(initial);
-  const { busy, error, submit } = useSubmit(() => onSave(name.trim()));
+function ProjectDialog({ title, cta, initial, onSave, onClose }) {
+  const [name, setName] = useState(initial.name || "");
+  const [industry, setIndustry] = useState(initial.industry || "");
+  const { busy, error, submit } = useSubmit(() => onSave({ name: name.trim(), industry }));
   return (
     <Dialog title={title} onClose={onClose}>
       <form onSubmit={submit} className="vp-form">
-        <Field label={label} value={name} onChange={(e) => setName(e.target.value)} placeholder={placeholder} autoFocus required maxLength={120} />
+        <Field label="Project name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Boss — Outlet Collection at Niagara" autoFocus required maxLength={120} />
+        <fieldset className="vp-industry">
+          <legend>Industry</legend>
+          {INDUSTRIES.map(([id, label]) => (
+            <label key={id} className={industry === id ? "is-on" : ""}><input type="radio" name="industry" value={id} checked={industry === id} onChange={() => setIndustry(id)} />{label}</label>
+          ))}
+        </fieldset>
         {error && <p className="vp-error">{error}</p>}
-        <div className="vp-row"><button type="button" className="vp-btn vp-ghost" onClick={onClose}>Cancel</button><button className="vp-btn vp-primary" disabled={busy || !name.trim()}>{cta}</button></div>
+        <div className="vp-row"><button type="button" className="vp-btn vp-ghost" onClick={onClose}>Cancel</button><button className="vp-btn vp-primary" disabled={busy || !name.trim() || !industry}>{cta}</button></div>
       </form>
     </Dialog>
   );
@@ -695,10 +732,11 @@ function ProjectCanvas() {
     api("GET", `/api/projects/${enc(id)}`).then((p) => {
       if (!live) return;
       setActiveStore(createServerStore(p.id, { projectName: p.name }));
+      setProjectContext(p.id);
       document.title = `${p.name} — Vanguard Takeoff`;
       setState({ ready: true, error: "" });
     }, (e) => { if (live) setState({ ready: false, error: e.message }); });
-    return () => { live = false; setActiveStore(); document.title = "Vanguard Takeoff"; };
+    return () => { live = false; setActiveStore(); setProjectContext(""); document.title = "Vanguard Takeoff"; };
   }, [id]);
   if (state.error) return <AuthCard title="Couldn't open this project" subtitle={state.error}><Link className="vp-btn vp-primary" to="/">Back to projects</Link></AuthCard>;
   if (!state.ready) return <div className="vp-loading">Opening project…</div>;
