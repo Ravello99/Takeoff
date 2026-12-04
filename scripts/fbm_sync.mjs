@@ -192,7 +192,7 @@ async function itemsFromPage() {
       seen.add(sku);
       const price = Number((t.match(/\$\s*([\d,]+(?:\.\d+)?)/) || [])[1]?.replace(/,/g, ""));
       const unit = (t.match(/\$\s*[\d,.]+\s*(?:\/|per)\s*([A-Za-z]{1,6})/) || [])[1] || "";
-      const lines = t.split("\n").map((l) => l.trim()).filter((l) => l && !/\$/.test(l) && !l.includes(sku) && l.length > 6);
+      const lines = t.split(/[\n\t]+/).map((l) => l.trim()).filter((l) => l && !/\$/.test(l) && !l.includes(sku) && l.length > 6);
       const name = lines.sort((a, b) => b.length - a.length)[0] || "";
       out.push({ sku, name, unit_cost: price, unit });
     }
