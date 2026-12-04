@@ -348,7 +348,7 @@ class ServerTest(unittest.TestCase):
                                         "variables": [{"label": "Washroom board", "where": "in washrooms", "kind": "swap", "replaces": "5/8\" Type X", "with": "5/8\" Type X MR"}, {"nothing": 1}]})
             s, out, _ = admin.req("POST", "/api/ai/build-assembly", {"entry_text": "W2 92mm stud ...", "items": [{"text": "1 layer 5/8 Type X each side"}, {"text": "MR board in washrooms", "conditional": True}]})
             self.assertEqual((s, out["wall"]["tag"], len(out["wall"]["variables"])), (200, "W2", 1))
-            self.assertIn("[the estimator marked this CONDITIONAL]", seen["body"]["messages"][0]["content"])
+            self.assertIn("CONDITIONAL (list each under variables, not in the base assembly):\n1. MR board in washrooms", seen["body"]["messages"][0]["content"])
             self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
             seen.pop("reply")
             # the project chat: reply + validated proposals (unknown types and empty updates dropped)
@@ -394,11 +394,6 @@ class ServerTest(unittest.TestCase):
             wt = out["result"]["wall_types"]
             self.assertEqual([(t["tag"], t["typical"], t["overall_in"]) for t in wt], [("WP-1", True, 4.625), ("WP-2", False, 7.0)])
             self.assertEqual(admin.req("POST", "/api/ai/read-notes", {"text": "x"})[0], 400)
-            # plan tags → assemblies: unknown ids are refused
-            seen["reply"] = '{"WP-2": "cnd_w2", "D2": null, "WP-9": "cnd_made_up"}'
-            s, out, _ = admin.req("POST", "/api/ai/map-tags", {"tags": [{"tag": "WP-2", "thick_in": 4.9}, {"tag": "D2"}, {"tag": "WP-9"}],
-                                                              "assemblies": [{"id": "cnd_w2", "tag": "W2", "desc": "3-5/8 studs acoustic"}]})
-            self.assertEqual(out["map"], {"WP-2": "cnd_w2", "D2": None, "WP-9": None})
             # vision review of run tiles
             seen["reply"] = '[{"n": 1, "wall": false, "status": "unknown", "confidence": 0.9, "why": "counter"}, {"n": 2, "wall": true, "status": "existing", "tag": "WP-2", "confidence": 0.7}, {"n": 9, "wall": true}]'
             s, out, _ = admin.req("POST", "/api/ai/review-runs", {"image": img, "count": 2, "legend": "existing walls screened"})
@@ -407,10 +402,6 @@ class ServerTest(unittest.TestCase):
             sent = seen["body"]["messages"][0]["content"]
             self.assertEqual(sent[0]["image_url"]["url"], img)
             self.assertIn("existing walls screened", sent[1]["text"])
-            # sheet index: unknown keys dropped, flags normalised
-            seen["reply"] = '[{"key": "a.pdf", "number": "A2.0", "title": "Proposed Floor Plan", "kind": "floor_plan", "interior_partitions": true}, {"key": "a.pdf#2", "number": "E1.0", "title": "Lighting Plan", "kind": "electrical"}, {"key": "nope", "title": "x"}]'
-            s, out, _ = admin.req("POST", "/api/ai/index-sheets", {"sheets": [{"key": "a.pdf", "text": "PROPOSED FLOOR PLAN A2.0"}, {"key": "a.pdf#2", "text": "LIGHTING PLAN E1.0"}]})
-            self.assertEqual([(x["key"], x["kind"], x["interior_partitions"]) for x in out["sheets"]], [("a.pdf", "floor_plan", True), ("a.pdf#2", "electrical", False)])
             # wrong image type refused
             self.assertEqual(admin.req("POST", "/api/ai/read-schedule", {"image": "data:text/plain;base64,aGk="})[0], 400)
         finally:

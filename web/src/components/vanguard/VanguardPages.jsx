@@ -275,7 +275,6 @@ export const INDUSTRIES = [
   ["industrial", "Industrial"],
   ["institutional", "Institutional"],
 ];
-const industryLabel = (id) => INDUSTRIES.find(([k]) => k === id)?.[1] || "Not sorted yet";
 
 function ProjectsPage({ user }) {
   const [projects, setProjects] = useState(null);

@@ -150,12 +150,6 @@ tag symbols (wall type tags, door tags, keynotes, room tags), so the wall finder
 List only notes that change what drywall work is done to WALLS: work on existing walls (furring, patching,
 new board, skim), existing walls excluded or by others, demolition, or new walls the plan doesn't tag.
 Skip notes about doors, MEP, flooring, millwork and general conditions. Do not invent notes."""
-MAP_TAGS_PROMPT = """A drywall estimator's wall finder read these WALL TYPE TAGS off a floor plan. Match each plan tag to the
-project's ASSEMBLY that it means, using the tags, the assemblies' names and descriptions, the measured wall
-thickness and the partition schedule text if given. Plan tags and assembly names often differ in format
-(e.g. plan "WP-2" = assembly "W2" or "Type 2"; "1A" = "P-1A"). Return null for a tag that is not a wall type
-(door, window, room or equipment tags such as D2, W/A, 101) or that matches no assembly. Never guess wildly.
-Answer ONLY with a JSON object mapping each plan tag to an assembly id or null, e.g. {"WP-2": "cnd_ab12", "D2": null}."""
 REVIEW_RUNS_PROMPT = """This image is a grid of numbered tiles cut from a commercial construction floor plan.
 In each tile, ONE candidate wall run found by software is highlighted with a translucent MAGENTA band.
 Judge only the highlighted run in each tile:
@@ -178,26 +172,6 @@ In each tile ONE room is outlined in TEAL; judge only the ceiling inside that ou
 - "height": the ceiling height written in the room's ceiling tag (e.g. "9'-0\""), else "".
 - "confidence": 0 to 1.  "why": a few words.
 Answer ONLY with a JSON array, one object per tile, e.g. [{"n": 1, "ceiling": "grid", "tile": "2x2", "bulkhead": false, "height": "9'-0\"", "confidence": 0.85, "why": "2x2 grid with troffers"}]."""
-INDEX_SHEETS_PROMPT = """You are indexing a construction drawing set for a commercial DRYWALL / interior systems contractor
-(steel stud partitions, drywall, ceilings, exterior sheathing and framing). For each sheet below you get its
-title-block and largest text. Answer ONLY with a JSON array, one object per sheet, in the same order:
-[{"key": "the sheet key as given",
-  "number": "sheet number, e.g. 'A2.0'" or "",
-  "title": "the sheet's title in Title Case, e.g. 'Proposed Floor Plan'",
-  "kind": "cover" | "site" | "demolition_plan" | "floor_plan" | "reflected_ceiling_plan" | "wall_types" | "door_schedule" |
-          "finish_plan" | "elevations" | "sections" | "details" | "roof_plan" | "structural" | "mechanical" | "electrical" |
-          "plumbing" | "fire_protection" | "specifications" | "other",
-  "interior_partitions": true if the sheet shows or defines interior partitions/walls the contractor builds (floor plans, partition/wall type schedules, partition details, interior elevations, demolition plans showing walls to remain),
-  "exterior": true if it shows exterior wall framing/sheathing/envelope (building sections, wall sections, envelope details),
-  "ceilings": true if it shows ceilings or bulkheads (reflected ceiling plans, ceiling details),
-  "why": "a few words"}]
-Mechanical, electrical, plumbing, structural, site and civil sheets are not the contractor's unless they clearly show partitions.
-When a sheet has "NUMBER BOX:" or "TITLE BOX:" lines, the estimator outlined exactly where this drawing set prints the
-sheet number and title — take the number and title from those lines (title in Title Case), not from other text."""
-READ_TITLE_CROPS_PROMPT = """Each image is a crop of a construction drawing's title block, cut from the spot where this drawing set
-prints the SHEET NUMBER or the SHEET TITLE. The text before each image says which sheet and which field it is.
-Read the text in each crop exactly. Answer ONLY with a JSON array, one object per sheet:
-[{"key": "the sheet key as given", "number": "the sheet number, e.g. 'A2.01'" or "", "title": "the sheet title in Title Case" or ""}]"""
 EMAIL_KEYS = ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from", "public_url")
 FBM_KEYS = ("fbm_username", "fbm_password", "fbm_list", "fbm_daily", "fbm_daily_hour")
 INVITE_DAYS = 7
@@ -1448,18 +1422,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.ai_chat(c, me)
         if p == ["ai", "build-assembly"] and m == "POST":
             return self.ai_build_assembly(c, me)
-        if p == ["ai", "index-sheets"] and m == "POST":
-            return self.ai_index_sheets(c, me)
-        if p == ["ai", "read-title-crops"] and m == "POST":
-            return self.ai_read_title_crops(c, me)
         if p == ["ai", "read-crop-text"] and m == "POST":
             return self.ai_read_crop_text(c, me)
         if p == ["ai", "review-runs"] and m == "POST":
             return self.ai_review_runs(c, me)
         if p == ["ai", "review-ceilings"] and m == "POST":
             return self.ai_review_ceilings(c, me)
-        if p == ["ai", "map-tags"] and m == "POST":
-            return self.ai_map_tags(c, me)
         if p == ["ai", "read-notes"] and m == "POST":
             return self.ai_read_notes(c, me)
         if p == ["ai", "feedback"] and m == "POST":
@@ -1886,85 +1854,6 @@ class Handler(BaseHTTPRequestHandler):
                   ("read_crop_text", me["id"], None, model, reply, json.dumps({"text": text, "kind": kind}), ms, time.time()))
         return self.send_json(200, {"text": text, "ms": ms})
 
-    def ai_read_title_crops(self, c, me):
-        """Scanned sheets: crops of the estimator-outlined number / title spots →
-        the number and title read off each (vision model). Logged for training."""
-        cfg = get_settings(c)
-        if not ai_ready(cfg):
-            raise ApiError(400, "AI isn't connected yet.")
-        body = self.read_json()
-        crops = [x for x in (body.get("crops") or []) if isinstance(x, dict) and x.get("key")][:8]
-        content, keys = [], []
-        for x in crops:
-            key = str(x["key"])[:200]
-            for field in ("number", "title"):
-                img = str(x.get(f"{field}_image") or "")
-                if not re.match(r"^data:image/(png|jpeg|webp);base64,", img) or len(img) > 4 * 1024 * 1024:
-                    continue
-                content.append({"type": "text", "text": f"Sheet key: {key} — {field.upper()}:"})
-                content.append({"type": "image_url", "image_url": {"url": img}})
-                if key not in keys:
-                    keys.append(key)
-        if not keys:
-            return self.send_json(200, {"sheets": []})
-        content.append({"type": "text", "text": READ_TITLE_CROPS_PROMPT})
-        model = ai_model(cfg)
-        t0 = time.time()
-        out = ai_request(cfg, "/chat/completions", {
-            "model": model, "temperature": 0, "max_tokens": min(2000, 90 * len(keys) + 200),
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": content}],
-        })
-        ms = int((time.time() - t0) * 1000)
-        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        if isinstance(reply, list):
-            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
-        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
-        allowed = set(keys)
-        clean = [{"key": str(v["key"]), "number": str(v.get("number") or "")[:20].strip(), "title": str(v.get("title") or "")[:80].strip()}
-                 for v in (extract_json_array(reply) or []) if isinstance(v, dict) and str(v.get("key")) in allowed]
-        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                  ("read_title_crops", me["id"], None, model, reply, json.dumps(clean), ms, time.time()))
-        return self.send_json(200, {"sheets": clean, "ms": ms})
-
-    def ai_index_sheets(self, c, me):
-        """A batch of sheets (title-block text) → number, title, kind and whether
-        each matters for partitions, exterior or ceilings."""
-        cfg = get_settings(c)
-        if not ai_ready(cfg):
-            raise ApiError(400, "AI isn't connected yet.")
-        body = self.read_json()
-        sheets = [x for x in (body.get("sheets") or []) if isinstance(x, dict) and x.get("key")][:25]
-        if not sheets:
-            return self.send_json(200, {"sheets": []})
-        lines = []
-        for x in sheets:
-            lines.append(f'--- key: {str(x["key"])[:200]}' + (f' (number guess: {str(x.get("number") or "")[:20]})' if x.get("number") else ""))
-            lines.append(str(x.get("text") or "")[:900])
-        model = ai_model(cfg)
-        t0 = time.time()
-        out = ai_request(cfg, "/chat/completions", {
-            "model": model, "temperature": 0, "max_tokens": min(6000, 160 * len(sheets) + 200),
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": INDEX_SHEETS_PROMPT + "\n\nSHEETS:\n" + "\n".join(lines)}],
-        })
-        ms = int((time.time() - t0) * 1000)
-        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        if isinstance(reply, list):
-            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
-        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S)
-        keys = {str(x["key"]) for x in sheets}
-        clean = []
-        for v in extract_json_array(reply) or []:
-            if not isinstance(v, dict) or str(v.get("key")) not in keys:
-                continue
-            clean.append({"key": str(v["key"]), "number": str(v.get("number") or "")[:20].strip(), "title": str(v.get("title") or "")[:80].strip(),
-                          "kind": str(v.get("kind") or "other")[:30], "interior_partitions": v.get("interior_partitions") is True,
-                          "exterior": v.get("exterior") is True, "ceilings": v.get("ceilings") is True, "why": str(v.get("why") or "")[:80]})
-        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                  ("index_sheets", me["id"], None, model, reply, json.dumps(clean), ms, time.time()))
-        return self.send_json(200, {"sheets": clean, "ms": ms})
-
     def ai_review_runs(self, c, me):
         """A grid of numbered plan tiles, each with one highlighted candidate run →
         the vision model's verdict per tile. Image and answer are logged: training
@@ -2085,39 +1974,6 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
                   ("vision_ceilings", me["id"], digest, model, reply, json.dumps(clean), ms, time.time()))
         return self.send_json(200, {"verdicts": clean, "ms": ms, "model": model})
-
-    def ai_map_tags(self, c, me):
-        """Plan wall tags → the project's assemblies (ids), when their names differ."""
-        cfg = get_settings(c)
-        if not ai_ready(cfg):
-            raise ApiError(400, "AI isn't connected yet.")
-        body = self.read_json()
-        tags = [t for t in (body.get("tags") or []) if isinstance(t, dict) and t.get("tag")][:60]
-        asm = [a for a in (body.get("assemblies") or []) if isinstance(a, dict) and a.get("id")][:200]
-        if not tags or not asm:
-            return self.send_json(200, {"map": {}})
-        ids = {str(a["id"]) for a in asm}
-        lines = ["PLAN TAGS:"] + [f'- {str(t["tag"])[:20]} (measured {t.get("thick_in", "?")}" thick, {t.get("runs", "?")} runs)' for t in tags]
-        lines += ["", "ASSEMBLIES:"] + [f'- id {str(a["id"])[:40]}: {str(a.get("tag") or "")[:30]} — {str(a.get("desc") or "")[:160]}' for a in asm]
-        sched = str(body.get("schedule") or "")[:6000]
-        if sched:
-            lines += ["", "PARTITION SCHEDULE TEXT:", sched]
-        model = ai_model(cfg)
-        t0 = time.time()
-        out = ai_request(cfg, "/chat/completions", {
-            "model": model, "temperature": 0, "max_tokens": 1200,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": MAP_TAGS_PROMPT + "\n\n" + "\n".join(lines)}],
-        })
-        ms = int((time.time() - t0) * 1000)
-        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        if isinstance(reply, list):
-            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
-        result = extract_json_object(reply) or {}
-        clean = {str(k)[:20]: (str(v) if v is not None and str(v) in ids else None) for k, v in result.items()}
-        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                  ("map_tags", me["id"], None, model, reply, json.dumps(clean), ms, time.time()))
-        return self.send_json(200, {"map": clean, "ms": ms})
 
     def ai_read_notes(self, c, me):
         """Drawing notes/legends/keynotes (text) → which walls are in scope, as JSON.

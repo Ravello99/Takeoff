@@ -14,7 +14,7 @@ import { DRYWALL_DEFAULTS } from "../../lib/drywallDefaults.js";
 import { LAYER_OPTIONS, STUD_OC_OPTIONS } from "../../lib/assembly.js";
 import { ColorSwatch, PALETTE } from "../hatches.jsx";
 import PriceLinker from "./PriceLinker.jsx";
-import { lineIsPriced, repriceLinked } from "../../lib/catalogMatch.js";
+import { lineIsPriced } from "../../lib/catalogMatch.js";
 import { LABOR_UNITS, guessLaborUnit, laborSummary } from "../../lib/labor.js";
 import { money } from "../../lib/materialCatalog.js";
 import { CATEGORIES, categoryOf, groupByCategory } from "../../lib/categories.js";

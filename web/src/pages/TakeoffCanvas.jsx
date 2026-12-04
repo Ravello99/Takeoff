@@ -24,7 +24,7 @@ import { keyText } from "../lib/keys.ts";
 import { nextHatchId } from "../lib/takeoffConstants.ts";
 import { buildTakeoffDocument, sheetEntry } from "../lib/takeoffDocument.js";
 import { flushSync } from "react-dom";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import * as pdfjsLib from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { store, isStaleTabError, STALE_TAB_MESSAGE, friendlyStoreError, projectIdFromUrl, emptyAnnotations, metaGet, metaPut } from "../lib/store.js";
@@ -56,7 +56,7 @@ import CopyTextReceipt from "../components/CopyTextReceipt.jsx";
 import OcrDownloadNotice from "../components/OcrDownloadNotice.jsx";
 import PageReadControl, { readControlPlacement, READ_CONTROL_LEFT } from "../components/PageReadControl.jsx";
 import TakeoffsPanel, { clampPanelW, CONDITION_DND_MIME, ConditionAppearanceEditor } from "../components/TakeoffsPanel.jsx";
-import { HATCHES, PALETTE, NO_FILL, HatchPattern, HatchSwatch, ColorSwatch } from "../components/hatches.jsx";
+import { HATCHES, PALETTE, NO_FILL, HatchPattern, ColorSwatch } from "../components/hatches.jsx";
 import { Icon } from "../brand/icons.jsx";
 import { RENDER_SCALE, MAX_GROUP, STANDARD_SCALES, parseSheetKey, compareSheetKeys, extractSheetNumber, detectScale, extractRegionText, extractTextMarks, extractDimTexts } from "../lib/sheets";
 import { joinAbuttingSpans } from "../lib/textjoin";
@@ -89,7 +89,7 @@ import { mintTwin, variantTag,
   propagateRowPatch, propagateRowAdd, propagateRowRemove,
   markRowLocal, dropRowLocal, followFamily, splitFromFamily, promoteOnDelete } from "../lib/variants.ts";
 import { isGoogleConfigured } from "../lib/google/auth.js";
-import { extractVectorGeometry, buildMask, floodRegionSealed, sealRadiiFor, doorWedgeCapPx, minPassRadiusFor, oneClickRing, ringArea, MASK_MAX_DIM, MIN_PASS_FT, SENS_STRICT, SENS_BALANCED, SENS_AGGRESSIVE } from "../lib/oneclick";
+import { extractVectorGeometry, buildMask, floodRegionSealed, sealRadiiFor, doorWedgeCapPx, minPassRadiusFor, oneClickRing, ringArea, MASK_MAX_DIM, MIN_PASS_FT, SENS_BALANCED } from "../lib/oneclick";
 import { tidyRing, axisLockPoint } from "../lib/ringTidy";
 // The Symbol tool (#264) — the canvas face for the sweep engine. The engine,
 // counter-examples, the luminance channel, and label corroboration all live
@@ -130,7 +130,7 @@ import { qtyLabels, resolveMarkup, FIELD_WARN_INK, FIELD_WARN_INK_DARK } from ".
 import LiveCounter from "../components/LiveCounter.jsx";
 import { loadProfiles } from "../lib/identity.js";
 import { resolveBranding, loadBrandingSelection } from "../lib/branding.js";
-import { starPath, cloudPath, thinStroke, strokePathD, chiselRibbon, buildSnapGrid, nearestSnap, ANGLE_TOL, angleSnap, closedMetrics, polyWithHolesMetrics, openLen, pointInPoly, hitShape, arrowheadPath, distToSeg, reflectVertsNorm, ringSelfIntersects, minAreaRect } from "../lib/geometry.js";
+import { starPath, cloudPath, thinStroke, strokePathD, chiselRibbon, buildSnapGrid, nearestSnap, angleSnap, closedMetrics, polyWithHolesMetrics, openLen, pointInPoly, hitShape, arrowheadPath, distToSeg, reflectVertsNorm, ringSelfIntersects, minAreaRect } from "../lib/geometry.js";
 // Drawing style (draft chrome look) — one resolved token object (DS in JSX,
 // dsRef.current in the imperative movers) replaces the hardcoded cobalt/star
 // literals across the in-progress trace, cursor, and selection chrome.
@@ -164,7 +164,6 @@ import { computeRollTakeoff, seamLfByShape } from "../lib/rollTakeoff.js";
 import AgentPanel from "../components/AgentPanel.jsx";
 import WorkspacePanel from "../components/WorkspacePanel.jsx";
 import PremiumInterest from "../components/PremiumInterest.jsx";
-import { shouldAutoPromptPremium, readPremiumPrompt } from "../lib/premiumInterest.js";
 import "../styles/premiumWorkspace.css";
 import { WorkspaceChrome, WorkspaceNavigator, WorkspaceCommandMenu } from "../components/WorkspaceChrome.jsx";
 import { useWorkspaceLayout, WorkspaceLayoutDialog, DockHandle, DockTargets } from "../components/WorkspaceLayout.jsx";
@@ -247,7 +246,7 @@ import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
 import { notesText, notesScore, locateNotes } from "../lib/notesFinder";
 import { legendSamples, matchWallStyles } from "../lib/legendStyles";
 import { typeUntaggedWalls, typeThickness } from "../lib/wallTypes";
-import { titleBlockText, sheetDisplayName, isOurSheet } from "../lib/sheetIndex";
+import { sheetDisplayName } from "../lib/sheetIndex";
 
 // Find walls review groups: a scope note's walls, screened (existing) walls, or a plan tag
 const wfKey = (w) => w.groupOverride || w.noteKey || (w.existing && !w.inScope ? "§EX" : (w.tag || "?"));
@@ -702,7 +701,6 @@ export default function TakeoffCanvas() {
   const simple = useSimpleMode();   // Vanguard simple mode (lib/simpleMode.js)
   const [toolPick, setToolPick] = useState(null);   // Vanguard: { tool, top } — assembly picker beside the rail
   const [premiumOpen, setPremiumOpen] = useState(false);
-  const premiumPrompted = useRef(false); // unprompted dialog: never twice in one app opening, even with storage blocked
   const workspaceLayout = workspacePrefs.enabled;
   const workspaceArrangement = workspacePrefs.layout;
   const [workspaceNavigationOpen, setWorkspaceNavigationOpen] = useState(false);
@@ -1414,14 +1412,6 @@ export default function TakeoffCanvas() {
     if (sideBySide && keys.length >= 2) { setSheetGroup(keys.slice(0, MAX_GROUP)); setFocusKey(keys[0]); }
     else goToSheet(keys[0]);
     setView("canvas");
-  }
-  function closeTab(key) {
-    const i = openTabs.indexOf(key);
-    const next = openTabs.filter((k) => k !== key);
-    setOpenTabs(next);
-    if (sheetGroup.includes(key)) { const f = sheetGroup.filter((k) => k !== key); setSheetGroup(f.length >= 2 || (f.length === 1 && isStitchKey(f[0])) ? f : []); }
-    if (!next.length) { setView("gallery"); return; }
-    if (!sheetGroup.length && key === sheetKey) { const nb = next[Math.min(Math.max(i, 0), next.length - 1)]; if (nb) goToSheet(nb); }
   }
   const tabLabel = (k) => {
     if (isStitchKey(k)) return stitchById[k]?.name || "Stitched sheets";
@@ -5982,53 +5972,6 @@ export default function TakeoffCanvas() {
     await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale }) }).promise;
     return { cv, k: scale * fx, ky: scale * fy };
   }
-  async function setupReadWithAI() {
-    const s = wallSetupRef.current;
-    if (!s) return;
-    if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
-    if (!s.aiBoxes.length && !s.examples.some((e) => e.runId != null)) { setCommitMsg("Box the schedule (and any legend or notes) first."); return; }
-    setCommitMsg("Drawing what you highlighted for the AI…");
-    const KIND = { schedule: "WALL SCHEDULE / WALL TYPES", legend: "HATCH / LINE-TYPE LEGEND", notes: "NOTES" };
-    const parts = [];
-    try {
-      for (const [i, b] of s.aiBoxes.entries()) parts.push({ label: `${i + 1}. ${KIND[b.kind] || b.kind}`, ...(await renderCropCanvas(b.key || s.key, b.rect)) });
-      const upp = s.upp;
-      for (const e of s.examples) {
-        const w = e.runId != null && s.res.walls.find((x) => x.id === e.runId);
-        if (!w) continue;
-        const pad = 5 / upp;
-        const r = [Math.min(w.a[0], w.b[0]) - pad, Math.min(w.a[1], w.b[1]) - pad, Math.max(w.a[0], w.b[0]) + pad, Math.max(w.a[1], w.b[1]) + pad];
-        const c = await renderCropCanvas(s.key, r);
-        const g = c.cv.getContext("2d");
-        g.strokeStyle = "rgba(255,0,200,0.55)"; g.lineWidth = Math.max(6, w.thickPx * c.k + 6); g.lineCap = "round";
-        g.beginPath(); g.moveTo((w.a[0] - r[0]) * c.k, (w.a[1] - r[1]) * c.ky); g.lineTo((w.b[0] - r[0]) * c.k, (w.b[1] - r[1]) * c.ky); g.stroke();
-        parts.push({ label: `EXAMPLE OF WALL TYPE ${e.ex.tag} (highlighted; measures ${e.ex.thickIn.toFixed(1)}" thick on the plan)`, cv: c.cv });
-      }
-    } catch (err) { setCommitMsg("Couldn't draw the highlighted areas: " + (err?.message || err)); return; }
-    const W = Math.min(1600, Math.max(...parts.map((p) => p.cv.width)));
-    const rows = parts.map((p) => { const k = Math.min(1, W / p.cv.width); return { ...p, w: p.cv.width * k, h: p.cv.height * k }; });
-    let H = rows.reduce((n, p) => n + p.h + 34, 0);
-    const shrink = H > 6000 ? 6000 / H : 1;
-    const out = document.createElement("canvas");
-    out.width = Math.round(W * shrink); out.height = Math.round(H * shrink);
-    const o = out.getContext("2d");
-    o.fillStyle = "#fff"; o.fillRect(0, 0, out.width, out.height);
-    o.scale(shrink, shrink);
-    let y = 0;
-    for (const p of rows) {
-      o.fillStyle = "#000"; o.fillRect(0, y, W, 30);
-      o.fillStyle = "#fff"; o.font = "bold 18px sans-serif"; o.fillText(p.label, 10, y + 21);
-      o.drawImage(p.cv, 0, y + 32, p.w, p.h);
-      y += p.h + 34;
-      p.cv.width = p.cv.height = 0;
-    }
-    const image = out.toDataURL("image/jpeg", 0.9);
-    out.width = out.height = 0;
-    const exHint = s.examples.map((e) => `${e.ex.tag} measures ${e.ex.thickIn.toFixed(1)}" thick${e.ex.hatch > 0.5 ? ", hatched" : ""}`).join("; ");
-    const hint = `The estimator highlighted these parts of the drawings: ${s.aiBoxes.map((b) => KIND[b.kind] || b.kind).join(", ") || "examples only"}. Read every wall type: stud size, gauge, spacing, board type and thickness (e.g. 5/8" Type X), layers per side, sides, insulation, fire rating, and how high it goes (to deck / above ceiling). Use the hatch legend to tie each type to its line type.${exHint ? ` Example walls on the plan: ${exHint}.` : ""}`;
-    setSchedPreset({ image, hint });
-    setSchedOpen(true);
-  }
   function saveTeaching(s) {
     if (!s?.firm) return;
     let prevGlyphs = [];
@@ -6354,7 +6297,7 @@ export default function TakeoffCanvas() {
     if (!g) return;
     const off = new Set(g.out), map = { ...g.map };
     for (const [k, id] of Object.entries(g.suggest)) if (k in map) map[k] = id;
-    for (const [s, d] of Object.entries(g.decided)) for (const id of g.stops[s].ids) off.add(id);   // already added or rejected
+    for (const s of Object.keys(g.decided)) for (const id of g.stops[s].ids) off.add(id);   // already added or rejected
     for (const w of g.walls) if (w.score != null && w.score < DROP_BELOW) off.add(w.id);
     setWallGuide(null);
     setWallFind(wfConsolidate({ key: g.key, walls: g.walls, map, colors: g.colors, off, auto: new Set(), touched: new Set(), pens: g.pens, checker: g.checker }));
@@ -6925,29 +6868,6 @@ export default function TakeoffCanvas() {
     }
   }
 
-  // plan tags that matched no assembly by name → the AI pairs them with the
-  // project's assemblies (descriptions, thickness, the partition schedule)
-  async function matchTagsWithAI(key, walls, map) {
-    const loose = Object.keys(map).filter((t) => t !== "?" && !t.startsWith("§") && !map[t]);
-    if (!loose.length || !conditions.length) return;
-    const stats = new Map();
-    for (const w of walls) { if (!w.tag || !loose.includes(w.tag)) continue; const s0 = stats.get(w.tag) || { runs: 0, th: [] }; s0.runs++; s0.th.push(w.thickIn); stats.set(w.tag, s0); }
-    const tags = [...stats].map(([tag, s0]) => ({ tag, runs: s0.runs, thick_in: +(s0.th.sort((a, b) => a - b)[s0.th.length >> 1] || 0).toFixed(1) }));
-    if (!tags.length) return;
-    const schedule = [...schedCacheRef.current.values()].filter((h) => h.score > 0).sort((a, b) => b.score - a.score)[0]?.text || "";
-    const assemblies = conditions.filter((c) => c.finish_tag).map((c) => ({ id: c.id, tag: c.finish_tag, desc: [c.label, c.category, c.spec?.description].filter(Boolean).join(" · ") }));
-    try {
-      const r = await vanguardApi("POST", "/api/ai/map-tags", { json: { tags, assemblies, schedule } });
-      const got = Object.entries(r.map || {}).filter(([, id]) => id && condById[id]);
-      if (!got.length) return;
-      setWallFind((cur) => {
-        if (!cur || cur.key !== key) return cur;
-        const nm = { ...cur.map }, aiMatched = { ...(cur.aiMatched || {}) };
-        for (const [t, id] of got) if (t in nm && !nm[t]) { nm[t] = id; aiMatched[t] = true; }
-        return wfConsolidate({ ...cur, map: nm, aiMatched });
-      });
-    } catch { /* AI unavailable — the estimator maps them by hand as before */ }
-  }
 
   // ── AI project prep (background, when drawings are added) ─────────────────
   // 1. index every sheet: number, title, kind, and whether it matters for
@@ -7034,19 +6954,6 @@ export default function TakeoffCanvas() {
     } catch { sidewaysRef.current.delete(key); }
   }
   const titleBoxRef = useRef(titleBox); titleBoxRef.current = titleBox;
-  // a 0–1 box of a sheet as a PNG data URL (for the vision model)
-  async function boxCropUrl(key, box) {
-    const { file, page: pg } = parseSheetKey(key);
-    const page = await (await docFor(file)).getPage(pg);
-    const base = page.getViewport({ scale: 1 });
-    const x0 = box[0] * base.width, y0 = box[1] * base.height, w = (box[2] - box[0]) * base.width, h = (box[3] - box[1]) * base.height;
-    const scale = Math.min(6, 1000 / Math.max(w, h, 1));
-    const cv = document.createElement("canvas");
-    cv.width = Math.max(2, Math.round(w * scale)); cv.height = Math.max(2, Math.round(h * scale));
-    const ctx = cv.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
-    await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale }) }).promise;
-    return cv.toDataURL("image/png");
-  }
   // the whole sheet for the outline picker
   async function sheetPreviewUrl(key, maxW) {
     const { file, page: pg } = parseSheetKey(key);
@@ -7191,7 +7098,7 @@ export default function TakeoffCanvas() {
     const wf = given || wallFind;
     if (!wf) return;
     if (!aiEnabled) { setCommitMsg("Connect your AI first — an admin can add it under Team → AI settings."); return; }
-    const tp = panelByKey(wf.key), upp = uppFor(wf.key);
+    const upp = uppFor(wf.key);
     setWallFind((cur) => cur && { ...cur, scope: { status: "reading", progress: "collecting notes…" } });
     const toToks = (spans) => spans.map((sp) => ({ str: sp.str, x: sp.x0, y: sp.y1, h: Math.max(1, sp.y1 - sp.y0), w: sp.x1 - sp.x0 }));
     try {
