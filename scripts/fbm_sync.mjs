@@ -99,11 +99,17 @@ async function clearPrompts() {
   }
 }
 // where myFBM ended up (the Canadian site after a switch)
-const here = () => { try { return new URL(page.url()).origin + "/"; } catch { return START; } };
+// (myfbm.com/ca/… keeps its /ca/)
+const here = () => {
+  try { const u = new URL(page.url()); const seg = u.pathname.split("/")[1] || ""; return u.origin + "/" + (/^[a-z]{2}$/i.test(seg) ? seg + "/" : ""); }
+  catch { return START; }
+};
 
 async function signedIn() {
   if (await visible(page.getByRole("button", { name: /sign out|log ?out/i }))) return true;
   if (await visible(page.getByRole("link", { name: /sign out|log ?out|my account|my lists/i }))) return true;
+  // the new MyFBM: "My Tools" menu and the "Ordering For" job picker only show signed in
+  if (await visible(page.getByText(/^(my tools|ordering for)$/i))) return true;
   return false;
 }
 async function clickSubmit() {
@@ -174,7 +180,11 @@ async function signIn() {
     const err = (await page.locator("body").innerText().catch(() => "")).split("\n").find((l) => /incorrect|invalid|wrong|locked|try again/i.test(l));
     await fail(err ? `myFBM said: ${err.trim()}` : "Still on the sign-in page — check the username and password in Settings.");
   }
-  if (/captcha|robot/i.test(await page.content())) await fail("myFBM asked to prove it's not a robot. Sign in once yourself in a normal browser, then try again later.");
+  // a robot check that's actually on screen (sites load invisible reCAPTCHA
+  // on every page, so the page's code alone says nothing)
+  const challenge = page.locator('iframe[src*="recaptcha/api2/bframe"], iframe[src*="hcaptcha.com"][src*="challenge"], iframe[title*="challenge" i]')
+    .or(page.getByText(/i'?m not a robot|verify (that )?you are (a )?human|are you a robot/i));
+  if (await visible(challenge) && !(await signedIn())) await fail("myFBM asked to prove it's not a robot. Sign in once yourself in a normal browser, then try again later.");
 }
 
 // ── the list ──
@@ -250,7 +260,13 @@ async function scrollAll() {
 
 async function openList() {
   progress("Opening your lists");
-  const link = page.getByRole("link", { name: /my lists|^lists$|saved lists/i });
+  let link = page.getByRole("link", { name: /my lists|^lists$|saved lists/i });
+  if (!(await visible(link))) {
+    // the new MyFBM keeps lists under the "My Tools" menu
+    const tools = page.getByRole("button", { name: /my tools/i }).or(page.getByText(/^my tools$/i));
+    if (await visible(tools)) { await tools.first().click().catch(() => {}); await page.waitForTimeout(800); }
+    link = page.getByRole("link", { name: /my lists|^lists$|saved lists/i }).or(page.getByRole("menuitem", { name: /my lists|lists/i })).or(page.getByText(/^my lists$/i));
+  }
   if (await visible(link)) { await link.first().click(); await settle(); await clearPrompts(); }
   else {
     for (const u of ["my-lists", "lists", "account/lists", "account/my-lists", "mylists"]) {
