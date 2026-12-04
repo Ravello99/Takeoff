@@ -1191,7 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
             import base64
             shot, note = FBM_HOME / "debug" / "last.png", FBM_HOME / "debug" / "last.txt"
             return self.send_json(200, {"image": ("data:image/png;base64," + base64.b64encode(shot.read_bytes()).decode()) if shot.exists() else "",
-                                        "note": note.read_text()[:2000] if note.exists() else ""})
+                                        "note": note.read_text()[:6000] if note.exists() else ""})
         if p == ["settings", "ai", "test"] and m == "POST":
             self.require_admin(c)
             cfg = get_settings(c)

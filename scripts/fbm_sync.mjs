@@ -72,7 +72,7 @@ async function fail(msg, extra = {}) {
     fs.mkdirSync(DEBUG, { recursive: true });
     await page.screenshot({ path: path.join(DEBUG, "last.png"), fullPage: false });
     fs.writeFileSync(path.join(DEBUG, "last.html"), await page.content());
-    fs.writeFileSync(path.join(DEBUG, "last.txt"), `${new Date().toISOString()}\nstep: ${step}\nurl: ${page.url()}\n${msg}\n`);
+    fs.writeFileSync(path.join(DEBUG, "last.txt"), `${new Date().toISOString()}\nstep: ${step}\nurl: ${page.url()}\n${msg}\n\nloaded:\n${jsonSummary()}\n`);
   } catch { /* the error still goes out */ }
   say({ error: msg, step, url: page.url(), ...extra });
   await ctx.close().catch(() => {});
@@ -202,6 +202,15 @@ const KEY = {
 const flatKeys = (o) => Object.keys(o || {}).map((k) => [k, k.replace(/[^a-z]/gi, "")]);
 function pick(o, re) {
   for (const [k, kk] of flatKeys(o)) if (re.test(kk) && o[k] != null && typeof o[k] !== "object") return o[k];
+  // a bare "code"/"id" is a product number when the object is a product
+  // ({code, name}) or sits under a product/item key ({product: {code}})
+  if (re === KEY.sku) {
+    const hasName = flatKeys(o).some(([, kk]) => KEY.name.test(kk));
+    for (const [k, kk] of flatKeys(o)) if (hasName && /^(code|sku|number)$/i.test(kk) && o[k] != null && typeof o[k] !== "object") return o[k];
+    for (const [k] of flatKeys(o)) if (/^(product|item|material)$/i.test(k) && o[k] && typeof o[k] === "object" && !Array.isArray(o[k])) {
+      for (const [k2, kk2] of flatKeys(o[k])) if ((re.test(kk2) || /^(code|id|sku|number)$/i.test(kk2)) && o[k][k2] != null && typeof o[k][k2] !== "object") return o[k][k2];
+    }
+  }
   for (const [k] of flatKeys(o)) if (o[k] && typeof o[k] === "object" && !Array.isArray(o[k])) {   // price: {value, uom}
     for (const [k2, kk2] of flatKeys(o[k])) if (re.test(kk2) && o[k][k2] != null && typeof o[k][k2] !== "object") return o[k][k2];
     if (re === KEY.price && /price/i.test(k)) { const v = o[k].value ?? o[k].amount; if (v != null) return v; }
@@ -223,6 +232,63 @@ function itemsFromJson(body) {
   walk(body, 0);
   return found;
 }
+// Prices often load after the items (a second call per page of items): every
+// object with a product number anywhere in what the page loaded adds what it
+// has — name, unit, price — and the largest group of product numbers that
+// arrived together is taken as the list.
+function mergedFromJson() {
+  const info = new Map();   // sku → { name, unit, unit_cost }
+  let groups = [];
+  const walk = (x, depth) => {
+    if (!x || depth > 9) return;
+    if (Array.isArray(x)) {
+      const skus = [];
+      for (const o of x) {
+        if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+        const sku = pick(o, KEY.sku);
+        if (sku == null || sku === "") continue;
+        const k = String(sku).trim();
+        skus.push(k);
+        const cur = info.get(k) || {};
+        const name = pick(o, KEY.name), unit = pick(o, KEY.unit), price = priceOf(pick(o, KEY.price));
+        info.set(k, { name: cur.name || (name != null ? String(name) : ""), unit: cur.unit || (unit != null ? String(unit) : ""), unit_cost: cur.unit_cost ?? price });
+      }
+      if (skus.length) groups.push(skus);
+      for (const o of x) walk(o, depth + 1);
+    } else if (typeof x === "object") for (const v of Object.values(x)) walk(v, depth + 1);
+  };
+  for (const j of jsonSeen) walk(j.body, 0);
+  groups = groups.sort((a, b) => b.length - a.length);
+  const list = groups[0] || [];
+  return list.map((sku) => ({ sku, ...info.get(sku) })).filter((r) => r.unit_cost != null);
+}
+// for the debug note: what JSON the page loaded, and the keys of its objects
+function jsonSummary() {
+  return jsonSeen.slice(-40).map((j) => {
+    const keys = new Set();
+    const walk = (x, d) => { if (!x || d > 5 || keys.size > 40) return; if (Array.isArray(x)) { if (x[0]) walk(x[0], d + 1); } else if (typeof x === "object") for (const [k, v] of Object.entries(x)) { keys.add(k); walk(v, d + 1); } };
+    walk(j.body, 0);
+    return `${j.url.replace(/\?.*/, "")}  [${[...keys].slice(0, 40).join(", ")}]`;
+  }).join("\n");
+}
+// wait for the list to finish loading: items read the same way twice in a row
+async function readItemsWhenLoaded(maxMs = 45000) {
+  const until = Date.now() + maxMs;
+  let last = -1, best = [];
+  while (Date.now() < until) {
+    let rows = mergedFromJson();
+    for (const j of jsonSeen) for (const r of itemsFromJson(j.body)) if (r.length > rows.length) rows = r;
+    const fromPage = await itemsFromPage().catch(() => []);
+    if (fromPage.length > rows.length) rows = fromPage;
+    if (rows.length > best.length) best = rows;
+    if (best.length && best.length === last) break;
+    last = best.length;
+    await page.waitForTimeout(best.length ? 2000 : 1500);
+    if (!best.length) await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight)).catch(() => {});
+  }
+  return best;
+}
+
 async function itemsFromPage() {
   // visible rows: product number + a $ price in the same row
   return page.evaluate(() => {
@@ -299,11 +365,7 @@ async function searchOne(q) {
   jsonSeen.length = 0;   // only what the results page loads
   await box.press("Enter");
   await settle();
-  await page.waitForTimeout(800);
-  let best = [];
-  for (const j of jsonSeen) for (const rows of itemsFromJson(j.body)) if (rows.length > best.length) best = rows;
-  const fromPage = await itemsFromPage().catch(() => []);
-  if (fromPage.length > best.length) best = fromPage;
+  const best = await readItemsWhenLoaded(20000);
   return best.slice(0, 6).map((r) => ({ sku: String(r.sku).trim(), name: String(r.name || "").trim(), unit: String(r.unit || "").trim().toLowerCase(), unit_cost: r.unit_cost }));
 }
 
@@ -333,12 +395,8 @@ try {
   await signIn();
   const lists = await openList();
   progress("Reading the list");
-  await scrollAll();
-  await page.waitForTimeout(1000);
-  let best = [];
-  for (const j of jsonSeen) for (const rows of itemsFromJson(j.body)) if (rows.length > best.length) best = rows;
-  const fromPage = await itemsFromPage().catch(() => []);
-  if (fromPage.length > best.length) best = fromPage;
+  let best = await readItemsWhenLoaded();
+  if (best.length) { await scrollAll(); const more = await readItemsWhenLoaded(10000); if (more.length > best.length) best = more; }
   if (!best.length) await fail("Signed in, but couldn't read any items with prices on that list.", { lists: lists.slice(0, 40) });
   const items = best.map((r) => ({ sku: String(r.sku).trim(), name: String(r.name || "").trim(), unit: String(r.unit || "").trim().toLowerCase(), unit_cost: r.unit_cost }))
     .filter((r, i, a) => a.findIndex((x) => x.sku === r.sku) === i);
