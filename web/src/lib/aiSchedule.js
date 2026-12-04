@@ -1,5 +1,6 @@
-// Vanguard — turn wall types read by the AI from a partition schedule into
-// assemblies. Each wall type starts from the closest Vanguard default
+// Vanguard — turn wall and ceiling types read by the AI from a schedule into
+// assemblies. Ceilings: lay-in ACT (2×2 / 2×4), board on drywall grid, or
+// board on channel (ceilingToAssembly). Walls: Each wall type starts from the closest Vanguard default
 // (shaft wall, furring, 2-layer rated, acoustic, to-deck, standard) and is
 // then adjusted: tag, description, stud size/gauge/spacing, board layers,
 // height, insulation. Estimators review every row before it's created.
@@ -19,7 +20,15 @@ export function normalizeWall(w) {
   const height = str(w?.height).toLowerCase();
   const layers = num(w?.layers_per_side);
   const sides = num(w?.sides);
+  const ceilingType = str(w?.ceiling_type).toLowerCase();
+  const isCeiling = str(w?.kind).toLowerCase() === "ceiling" || ["act", "drywall_grid", "drywall_channel"].includes(ceilingType);
   return {
+    kind: isCeiling ? "ceiling" : "wall",
+    ceiling_type: ["act", "drywall_grid", "drywall_channel"].includes(ceilingType) ? ceilingType : (isCeiling ? (/tile|act|lay.?in/i.test(`${w?.description}`) ? "act" : "drywall_grid") : ""),
+    tile_size: /2\s*[x×]\s*4|24\s*[x×]\s*48|600\s*[x×]\s*1200/i.test(`${w?.tile_size} ${w?.description}`) ? "2x4" : /2\s*[x×]\s*2|24\s*[x×]\s*24|600\s*[x×]\s*600/i.test(`${w?.tile_size} ${w?.description}`) ? "2x2" : "",
+    tile_product: str(w?.tile_product),
+    grid: str(w?.grid),
+    ceiling_height: str(w?.ceiling_height),
     tag: str(w?.tag) || "?",
     description: fixStudText(str(w?.description)),
     stud_size: metalStudSize(str(w?.stud_size)) || str(w?.stud_size),   // "2x4" / "92mm" → 3-5/8" (or the closest stocked size)
@@ -76,8 +85,33 @@ export function renameWallMaterials(materials, { stud_size: size, stud_gauge: ga
   });
 }
 
-/** One reviewed wall type → an assembly (template) ready for the library or a project. */
+/** One reviewed ceiling type → an assembly: ACT (by tile size), board on
+ *  drywall grid, or board on carrying/furring channel. */
+export function ceilingToAssembly(w) {
+  const base = w.ceiling_type === "act" ? (w.tile_size === "2x4" ? "C2" : "C1") : w.ceiling_type === "drywall_channel" ? "C4" : "C3";
+  const t = clone(byTag(base));
+  t.finish_tag = w.tag;
+  t.category = "Ceilings";
+  t.measure = "area";
+  const ftIn = String(w.ceiling_height || "").match(/(\d+)\s*'\s*-?\s*(\d+)?/);
+  if (ftIn) t.height_ft = Number(ftIn[1]) + (Number(ftIn[2]) || 0) / 12;
+  const desc = w.description || [w.ceiling_type === "act" ? `ACT ${w.tile_size || "2×2"}${w.tile_product ? ` ${w.tile_product}` : ""}` : `Gypsum board ceiling${w.board ? `, ${w.board}` : ""}`,
+    w.grid, w.ceiling_height && `at ${w.ceiling_height}`].filter(Boolean).join(", ");
+  t.spec = { ...(t.spec || {}), description: desc,
+    remarks: `Read by AI from the ceiling schedule${w.fire_rating ? ` · ${w.fire_rating}` : ""}${w.notes ? ` · ${w.notes}` : ""}` };
+  t.materials = (t.materials || []).map((m) => {
+    if (w.ceiling_type === "act" && w.tile_product && /^Ceiling tile/.test(m.name)) return { ...m, name: `Ceiling tile ${w.tile_size === "2x4" ? "2×4" : "2×2"} ${w.tile_product}` };
+    if (w.board && /^Gypsum board/.test(m.name)) return { ...m, name: `Gypsum board ${w.board} ceiling, 4×12` };
+    return m;
+  });
+  if (w.layers_per_side) t.board_layers = w.layers_per_side;
+  if (w.variables?.length) t.variables = w.variables.map((v, i) => ({ id: `v${Date.now().toString(36)}${i}`, ...v, share_pct: 0 }));
+  return t;
+}
+
+/** One reviewed wall (or ceiling) type → an assembly (template) ready for the library or a project. */
 export function wallToAssembly(w) {
+  if (w.kind === "ceiling") return ceilingToAssembly(w);
   const t = clone(byTag(baseFor(w)) || byTag("W1"));
   t.finish_tag = w.tag;
   t.category = w.shaft_wall ? "Shaft walls" : w.furring || w.sides === 1 ? "Furring" : "Walls";

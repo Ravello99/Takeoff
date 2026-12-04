@@ -114,11 +114,11 @@ export default function ScheduleReader({ onAdd, onClose, findSchedule, renderShe
 
   return (
     <div className="vp-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onClose(); }}>
-      <div className="vp-dialog vs-dialog" role="dialog" aria-label="Read a wall schedule with AI">
-        <header><h2>Read the wall schedule</h2><button className="vp-x" onClick={onClose} disabled={busy} aria-label="Close">×</button></header>
+      <div className="vp-dialog vs-dialog" role="dialog" aria-label="Read a wall or ceiling schedule with AI">
+        <header><h2>Read the schedule <span className="vp-muted" style={{ fontWeight: 400, fontSize: 14 }}>· walls & ceilings</span></h2><button className="vp-x" onClick={onClose} disabled={busy} aria-label="Close">×</button></header>
         {onHighlight && !result && !presetImage && (
           <div className="va-banner" style={{ margin: "0 0 12px" }}>
-            <div><strong>Most accurate: highlight it on the drawing</strong><p className="vp-muted vp-small">Box each wall type in the schedule, then the items in it that are in our scope. Conditional items (MR board in washrooms…) become settings on the assembly.</p></div>
+            <div><strong>Most accurate: highlight it on the drawing</strong><p className="vp-muted vp-small">For each wall or ceiling type: box the type, then what's in our scope, then what's conditional (MR board in washrooms…) — or box the whole schedule and go through each type the same way.</p></div>
             <button className="vp-btn vp-primary" onClick={onHighlight} disabled={busy}>Highlight on the drawing</button>
           </div>
         )}

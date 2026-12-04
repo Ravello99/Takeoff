@@ -5509,11 +5509,17 @@ export default function TakeoffCanvas() {
     openWallSetup(tp, res, wm);
   }
   // ── Read schedule by highlighting ──────────────────────────────────────────
-  // Box one wall type in the schedule, then box each item in it that's in our
-  // scope. Each wall type goes to the AI on its own — its picture, its text,
-  // and the highlighted items (conditional ones marked) — and comes back as one
-  // assembly; conditional items (MR board in washrooms…) become variables set
-  // on the project Assemblies page. Nothing highlighted = by others.
+  // Walls AND ceilings, one guided flow per type:
+  //   1 box the type (its mark and its layers)   → tool "entry"
+  //   2 box what's in our scope                   → tool "scope"
+  //   3 box what's conditional (only somewhere)   → tool "cond"
+  //   … then on to the next type. Each step takes one box and moves on; hold
+  //   Shift to add more boxes to the same step; Enter skips a step. Boxing the
+  //   whole schedule (tool "split") cuts it into one type per mark and walks
+  //   through each with the same scope → conditional steps.
+  // Each type goes to the AI on its own (picture, text, in-scope and
+  // conditional items) and comes back as one assembly; conditional items
+  // become variables on the Estimate details page. Nothing boxed = by others.
   const [schedTeach, setSchedTeach] = useState(null);   // { entries: [{ id, key, rect, text, items: [{ id, rect, text, conditional }] }], active, tool, busy, results, hint }
   const schedTeachRef = useRef(null);
   schedTeachRef.current = schedTeach;
@@ -5522,7 +5528,7 @@ export default function TakeoffCanvas() {
     setSchedOpen(false); setSchedPreset(null);
     setSchedTeach({ entries: [], active: -1, tool: "entry", busy: "", results: null, hint });
     setTool("select");
-    setCommitMsg("Read schedule: drag a box around ONE wall type in the schedule (its mark and its layers).");
+    setCommitMsg("Read schedule: box ONE wall or ceiling type (its mark and its layers) — or box the whole schedule.");
   }
   const schedPatch = (p) => setSchedTeach((s) => (s ? { ...s, ...(typeof p === "function" ? p(s) : p) } : s));
   function textIn(spans, r) {
@@ -5541,7 +5547,7 @@ export default function TakeoffCanvas() {
     if (!st?.tool) return false;
     const tp = panelAt(p[0]);
     if (!tp || p[0] < tp.xOffset || p[0] > tp.xOffset + tp.img.w) return false;
-    setupBoxRef.current = { key: tp.key, sched: true, x0: p[0] - tp.xOffset, y0: p[1], x1: p[0] - tp.xOffset, y1: p[1] };
+    setupBoxRef.current = { key: tp.key, sched: true, shift: !!e.shiftKey, x0: p[0] - tp.xOffset, y0: p[1], x1: p[0] - tp.xOffset, y1: p[1] };
     setSetupBox(setupBoxRef.current);
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* fine */ }
     return true;
@@ -5556,14 +5562,36 @@ export default function TakeoffCanvas() {
       const image = c.cv.toDataURL("image/png"); c.cv.width = c.cv.height = 0;
       const res = await vanguardApi("POST", "/api/ai/read-crop-text", { json: { image, kind: itemId ? "item" : "entry" } });
       const text = String(res.text || "").trim();
-      if (itemId) patch((en) => ({ ...en, items: en.items.map((it) => (it.id !== itemId ? it : { ...it, reading: false, text: it.text || text, conditional: it.conditional || CONDITIONAL_RE.test(text) })) }));
+      if (itemId) patch((en) => ({ ...en, items: en.items.map((it) => (it.id !== itemId ? it : { ...it, reading: false, text: it.text || text })) }));
       else patch((en) => ({ ...en, reading: false, text: en.text || text }));
     } catch {
       if (itemId) patch((en) => ({ ...en, items: en.items.map((it) => (it.id !== itemId ? it : { ...it, reading: false })) }));
       else patch((en) => ({ ...en, reading: false }));
     }
   }
-  async function schedBoxed(key, r) {
+  // the next step after one finishes: scope → conditional → the next type
+  // (the next one the split found, else box a new one); Enter = skip a step
+  function schedAdvance(from) {
+    const st = schedTeachRef.current;
+    if (!st) return;
+    const typeName = (k) => { const t = (st.entries[k]?.text || "").split("\n")[0].slice(0, 30); return t ? `“${t}”` : `type ${k + 1}`; };
+    if (from === "scope") {
+      schedPatch({ tool: "cond" });
+      setCommitMsg(`${typeName(st.active)}: now box what's CONDITIONAL (only somewhere — e.g. MR board in washrooms). Enter if there's none.`);
+      return;
+    }
+    if (from === "cond") {
+      const next = st.entries.findIndex((en, k) => k > st.active && !en.visited);
+      if (next >= 0) {
+        schedPatch((x) => ({ active: next, tool: "scope", entries: x.entries.map((en, k) => (k === x.active ? { ...en, visited: true } : en)) }));
+        setCommitMsg(`${typeName(next)}: box what's IN SCOPE (studs, board, insulation, grid, tile…). Enter if it's all ours.`);
+      } else {
+        schedPatch((x) => ({ tool: x.split ? null : "entry", entries: x.entries.map((en, k) => (k === x.active ? { ...en, visited: true } : en)) }));
+        setCommitMsg(st.split ? `All ${st.entries.length} types done — check them in the card, then Build.` : "Box the next wall or ceiling type — or Build when you've done them all.");
+      }
+    }
+  }
+  async function schedBoxed(key, r, { stay = false } = {}) {
     const st = schedTeachRef.current;
     if (!st) return;
     await ensureLettering(key, "so the schedule's text can be used");
@@ -5571,30 +5599,34 @@ export default function TakeoffCanvas() {
     const text = textIn(spans, r);
     const needsRead = !text && aiEnabled;
     if (st.tool === "entry") {
-      // bulk: the tool stays armed — box every wall type, then the items
       const id = `e${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [], reading: needsRead }], active: s.entries.length });
-      setCommitMsg(`Wall type ${st.entries.length + 1} boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : needsRead ? " — reading it…" : ""}. Box the next one, or switch to "Box items in our scope".`);
+      setSchedTeach((s) => s && { ...s, entries: [...s.entries, { id, key, rect: r, text, items: [], reading: needsRead }], active: s.entries.length, tool: stay ? "entry" : "scope" });
+      setCommitMsg(stay
+        ? `Type ${st.entries.length + 1} boxed. Keep boxing types (Shift), or let go of Shift to box its scope.`
+        : `Type ${st.entries.length + 1} boxed${text ? ` (${text.split("\n")[0].slice(0, 40)})` : needsRead ? " — reading it…" : ""}. Now box what's IN SCOPE. Enter if it's all ours.`);
       if (needsRead) schedReadPicture(key, r, id, null);
       return;
     }
     if (st.tool === "split") {
-      const parts = splitSchedule(spans, r, conditions.filter(isWallCond).map((c) => c.finish_tag || ""));
-      if (!parts.length) { setCommitMsg("Couldn't find wall type marks in that box — box each wall type yourself instead."); return; }
+      const parts = splitSchedule(spans, r, conditions.map((c) => c.finish_tag || ""));
+      if (!parts.length) { setCommitMsg("Couldn't find type marks in that box — box each wall or ceiling type yourself instead."); return; }
       const base = Date.now().toString(36);
-      setSchedTeach((s) => s && { ...s, entries: [...s.entries, ...parts.map((pt, k) => ({ id: `e${base}${k}`, key, rect: pt.rect, text: textIn(spans, pt.rect), items: [] }))], active: s.entries.length, tool: "item" });
-      setCommitMsg(`Split into ${parts.length} wall types (${parts.slice(0, 10).map((pt) => pt.tag).join(", ")}${parts.length > 10 ? "…" : ""}). Now box — or tick — the items in our scope for each.`);
+      const first = st.entries.length;
+      setSchedTeach((s) => s && { ...s, split: true, entries: [...s.entries, ...parts.map((pt, k) => ({ id: `e${base}${k}`, key, rect: pt.rect, text: textIn(spans, pt.rect), items: [] }))], active: first, tool: "scope" });
+      setCommitMsg(`Split into ${parts.length} types (${parts.slice(0, 10).map((pt) => pt.tag).join(", ")}${parts.length > 10 ? "…" : ""}). ${parts[0].tag}: box what's IN SCOPE. Enter if it's all ours.`);
       return;
     }
-    if (st.tool === "item") {
-      // an item belongs to the wall type it sits in (bulk: no need to pick the type first)
+    if (st.tool === "scope" || st.tool === "cond") {
+      // an item belongs to the type it sits in, else the one being worked on
       const cx = (r[0] + r[2]) / 2, cy = (r[1] + r[3]) / 2;
       const owner = st.entries.findIndex((en) => en.key === key && cx >= en.rect[0] && cx <= en.rect[2] && cy >= en.rect[1] && cy <= en.rect[3]);
       const ei = owner >= 0 ? owner : st.active;
-      if (ei < 0) { setCommitMsg("Box a wall type first — items go inside it."); return; }
+      if (ei < 0) { setCommitMsg("Box a wall or ceiling type first — its items go inside it."); return; }
       const id = `i${Date.now().toString(36)}`;
-      setSchedTeach((s) => s && { ...s, active: ei, entries: s.entries.map((en, k) => (k === ei ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional: CONDITIONAL_RE.test(text || ""), reading: needsRead }] } : en)) });
+      const conditional = st.tool === "cond";
+      setSchedTeach((s) => s && { ...s, active: ei, entries: s.entries.map((en, k) => (k === ei ? { ...en, items: [...en.items, { id, rect: r, text: text || "", conditional, reading: needsRead }] } : en)) });
       if (needsRead) schedReadPicture(key, r, st.entries[ei].id, id);
+      if (!stay) schedAdvance(st.tool);
     }
   }
   useEffect(() => {
@@ -5602,9 +5634,11 @@ export default function TakeoffCanvas() {
     const onKey = (e) => {
       const t = e.target;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+      const tl = schedTeachRef.current?.tool;
+      if (e.key === "Enter" && (tl === "scope" || tl === "cond")) { e.preventDefault(); e.stopImmediatePropagation(); schedAdvance(tl); return; }
       if (e.key !== "Escape") return;
       e.preventDefault(); e.stopImmediatePropagation();
-      if (schedTeachRef.current?.tool) schedPatch({ tool: null }); else setSchedTeach(null);
+      if (tl) schedPatch({ tool: null }); else setSchedTeach(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -5789,7 +5823,7 @@ export default function TakeoffCanvas() {
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* gone */ }
     if (b.sched) {
       const r = normRect([b.x0, b.y0, b.x1, b.y1]);
-      if (r[2] - r[0] > 4 / tfRef.current.scale && r[3] - r[1] > 4 / tfRef.current.scale) schedBoxed(b.key, r);
+      if (r[2] - r[0] > 4 / tfRef.current.scale && r[3] - r[1] > 4 / tfRef.current.scale) schedBoxed(b.key, r, { stay: b.shift || (e.shiftKey ?? false) });
       return true;
     }
     const s = wallSetupRef.current;
@@ -13769,21 +13803,21 @@ export default function TakeoffCanvas() {
           return (
             <div data-sched-teach style={card}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 10 }}>
-                <span><b style={{ fontSize: 15 }}>Read the wall schedule</b> <span style={{ opacity: 0.65 }}>· {st.entries.length} wall type{st.entries.length === 1 ? "" : "s"} highlighted</span></span>
+                <span><b style={{ fontSize: 15 }}>Read the schedule</b> <span style={{ opacity: 0.65 }}>· walls & ceilings · {st.entries.length} type{st.entries.length === 1 ? "" : "s"} boxed</span></span>
                 <button type="button" onClick={() => setSchedTeach(null)} title="Close" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
               </div>
               {st.busy ? <p>✨ {st.busy}</p> : st.results ? (<>
-                <p style={{ margin: "6px 0" }}>Check each one, then add them. Conditional items show as conditions you set on the Assemblies page.</p>
+                <p style={{ margin: "6px 0" }}>Check each one, then add them. Conditional items become conditions you set on the Estimate details page.</p>
                 {st.results.map((r, k) => (
                   <div key={k} style={{ padding: "7px 0", borderTop: k ? "1px dashed var(--ink-faint)" : "none" }}>
                     {r.wall ? (<>
                       <label style={{ display: "flex", gap: 8, alignItems: "baseline", cursor: "pointer" }}>
                         <input type="checkbox" checked={r.include} onChange={(e) => schedPatch((s) => ({ results: s.results.map((x, j) => (j === k ? { ...x, include: e.target.checked } : x)) }))} />
-                        <b>{r.wall.tag}</b><span>{[r.wall.stud_size && `${r.wall.stud_size}${r.wall.stud_gauge ? " " + r.wall.stud_gauge : ""} @ ${r.wall.stud_oc}"`, r.wall.board && `${r.wall.layers_per_side || 1}× ${r.wall.board} ${r.wall.sides === 1 ? "one side" : "each side"}`, r.wall.insulation, r.wall.to_deck ? "to deck" : r.wall.height_text, r.wall.fire_rating].filter(Boolean).join(" · ")}</span>
+                        <b>{r.wall.tag}</b>{r.wall.kind === "ceiling" ? <span>{[{ act: `ACT ${r.wall.tile_size || ""}`, drywall_grid: "Drywall on grid", drywall_channel: "Drywall on channel" }[r.wall.ceiling_type] || "Ceiling", r.wall.tile_product, r.wall.grid, r.wall.board, r.wall.ceiling_height].filter(Boolean).join(" · ")}</span> : <span>{[r.wall.stud_size && `${r.wall.stud_size}${r.wall.stud_gauge ? " " + r.wall.stud_gauge : ""} @ ${r.wall.stud_oc}"`, r.wall.board && `${r.wall.layers_per_side || 1}× ${r.wall.board} ${r.wall.sides === 1 ? "one side" : "each side"}`, r.wall.insulation, r.wall.to_deck ? "to deck" : r.wall.height_text, r.wall.fire_rating].filter(Boolean).join(" · ")}</span>}
                       </label>
                       {r.wall.variables?.length > 0 && <div style={{ marginLeft: 24, marginTop: 3, display: "flex", gap: 6, flexWrap: "wrap" }}>{r.wall.variables.map((v, j) => <span key={j} style={{ padding: "2px 7px", background: "#fffbeb", border: "1px solid #fcd34d", fontSize: 12 }}>◇ {v.label}{v.where ? ` — ${v.where}` : ""}{v.with ? ` (${v.kind === "swap" && v.replaces ? `${v.replaces} → ` : ""}${v.with})` : ""}</span>)}</div>}
                       {conditions.some((c) => (c.finish_tag || "").trim().toUpperCase() === r.wall.tag.trim().toUpperCase()) && <label style={{ marginLeft: 24, fontSize: 12, display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={r.update} onChange={(e) => schedPatch((s) => ({ results: s.results.map((x, j) => (j === k ? { ...x, update: e.target.checked } : x)) }))} />{r.wall.tag} is already in this project — replace it with this</label>}
-                    </>) : <span style={{ color: "#b91c1c" }}>Wall type {k + 1}: {r.error || "nothing came back"}</span>}
+                    </>) : <span style={{ color: "#b91c1c" }}>Type {k + 1}: {r.error || "nothing came back"}</span>}
                   </div>
                 ))}
                 <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
@@ -13791,30 +13825,46 @@ export default function TakeoffCanvas() {
                   <button type="button" style={btn(true)} disabled={!st.results.some((r) => r.include && r.wall)} onClick={schedAdd}>Add {st.results.filter((r) => r.include && r.wall).length} to this project</button>
                 </div>
               </>) : (<>
-                <div style={{ margin: "8px 0", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <button type="button" style={btn(st.tool === "entry")} onClick={() => schedPatch((s) => ({ tool: s.tool === "entry" ? null : "entry" }))}>1 · {st.tool === "entry" ? "Drag around one wall type…" : st.entries.length ? "Next wall type" : "Box a wall type"}</button>
-                  <button type="button" style={btn(st.tool === "split")} onClick={() => schedPatch((s) => ({ tool: s.tool === "split" ? null : "split" }))} title="Box the whole schedule — it's split into one box per wall type by their marks">{st.tool === "split" ? "Drag around the whole schedule…" : "or box the whole schedule"}</button>
-                  <button type="button" style={btn(st.tool === "item")} disabled={!st.entries.length} onClick={() => schedPatch((s) => ({ tool: s.tool === "item" ? null : "item" }))}>2 · {st.tool === "item" ? "Drag around each item in scope…" : "Box items in our scope"}</button>
-                  <span style={{ opacity: 0.65, fontSize: 12 }}>Green = in scope · amber = conditional (only somewhere) · not boxed = by others</span>
-                </div>
+                {/* the steps: type → in scope → conditional → next type */}
+                {(() => {
+                  const step = (id, n, label, doing) => (
+                    <button type="button" style={{ ...btn(st.tool === id), ...(id === "cond" && st.tool === id ? { background: "#d97706", borderColor: "#d97706" } : id === "scope" && st.tool === id ? { background: "#059669", borderColor: "#059669" } : {}) }}
+                      disabled={id !== "entry" && st.active < 0} onClick={() => schedPatch((x) => ({ tool: x.tool === id ? null : id }))}>{n} · {st.tool === id ? doing : label}</button>
+                  );
+                  const cur = st.entries[st.active];
+                  return (<>
+                    <div style={{ margin: "8px 0 4px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                      {step("entry", 1, st.entries.length ? "Next type" : "Box a wall or ceiling type", "Drag around one type…")}
+                      {step("scope", 2, "In scope", "Box what's ours…")}
+                      {step("cond", 3, "Conditional", "Box what's only somewhere…")}
+                      <span style={{ opacity: 0.4 }}>|</span>
+                      <button type="button" style={btn(st.tool === "split")} onClick={() => schedPatch((x) => ({ tool: x.tool === "split" ? null : "split" }))} title="Box the whole schedule — it's split into one type per mark, then you go through each: in scope, then conditional">{st.tool === "split" ? "Drag around the whole schedule…" : "Box the whole schedule"}</button>
+                    </div>
+                    <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 4 }}>
+                      {(st.tool === "scope" || st.tool === "cond") && cur
+                        ? <>Working on <b>{(cur.text.split("\n")[0] || `type ${st.active + 1}`).slice(0, 40)}</b> — each box moves to the next step · hold <b>Shift</b> to add more boxes · <b>Enter</b> skips{st.tool === "cond" ? " (no conditional items)" : " (it's all ours)"}</>
+                        : <>Green = in scope · amber = conditional · not boxed = by others</>}
+                    </div>
+                  </>);
+                })()}
                 {st.entries.map((e, ei) => (
                   <div key={e.id} onClick={() => schedPatch({ active: ei })} style={{ padding: "6px 8px", margin: "4px 0", border: `1px solid ${ei === st.active ? "var(--cobalt)" : "var(--ink-faint)"}`, cursor: "pointer" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                      <b>Wall type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || (e.reading ? "reading…" : "(no text — the picture is sent)")}</span></b>
+                      <b>Type {ei + 1}: <span style={{ fontWeight: 400 }}>{(e.text.split("\n")[0] || "").slice(0, 60) || (e.reading ? "reading…" : "(no text — the picture is sent)")}</span></b>
                       <button type="button" onClick={(ev) => { ev.stopPropagation(); schedPatch((s) => ({ entries: s.entries.filter((_, k) => k !== ei), active: -1 })); }} style={{ border: "none", background: "none", cursor: "pointer", color: "var(--ink-muted)" }}>×</button>
                     </div>
                     {ei === st.active && e.text && (() => {
                       const lines = e.text.split("\n").map((l) => l.trim()).filter((l) => l.length > 2);
                       const has = new Set(e.items.map((it) => it.text.trim()));
                       return lines.length > 1 && <div onClick={(ev) => ev.stopPropagation()} style={{ display: "flex", flexWrap: "wrap", gap: 4, margin: "4px 0" }}>
-                        <span style={{ fontSize: 11.5, opacity: 0.65, width: "100%" }}>Tick the lines that are ours (or box them on the drawing):</span>
+                        <span style={{ fontSize: 11.5, opacity: 0.65, width: "100%" }}>{st.tool === "cond" ? "Tick the lines that are conditional (or box them):" : "Tick the lines that are ours (or box them on the drawing):"}</span>
                         {lines.map((l, li) => { const on = has.has(l); return (
-                          <button key={li} type="button" onClick={() => schedPatch((s) => ({ entries: s.entries.map((x, k) => (k !== ei ? x : on ? { ...x, items: x.items.filter((it) => it.text.trim() !== l) } : { ...x, items: [...x.items, { id: `i${Date.now().toString(36)}${li}`, rect: null, text: l, conditional: CONDITIONAL_RE.test(l) }] })) }))}
+                          <button key={li} type="button" onClick={() => schedPatch((s) => ({ entries: s.entries.map((x, k) => (k !== ei ? x : on ? { ...x, items: x.items.filter((it) => it.text.trim() !== l) } : { ...x, items: [...x.items, { id: `i${Date.now().toString(36)}${li}`, rect: null, text: l, conditional: st.tool === "cond" || (st.tool !== "scope" && CONDITIONAL_RE.test(l)) }] })) }))}
                             style={{ padding: "2px 7px", fontSize: 12, border: `1px solid ${on ? "#059669" : "var(--ink-faint)"}`, background: on ? "#ecfdf5" : "var(--paper-bright)", cursor: "pointer", textAlign: "left", maxWidth: "100%" }}>{on ? "✓ " : ""}{l.length > 70 ? l.slice(0, 70) + "…" : l}</button>
                         ); })}
                       </div>;
                     })()}
-                    {e.items.length === 0 && <div style={{ fontSize: 12, opacity: 0.65 }}>No items yet — tick or box each line that's ours (studs, board, insulation…).</div>}
+                    {e.items.length === 0 && <div style={{ fontSize: 12, opacity: 0.65 }}>No items yet — box or tick what's ours (studs, board, insulation, grid, tile…). None = the whole type is ours.</div>}
                     {e.items.map((it, ii) => (
                       <div key={it.id} style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 3 }}>
                         <span style={{ width: 8, height: 8, background: it.conditional ? "#f59e0b" : "#10b981", flexShrink: 0 }} />
