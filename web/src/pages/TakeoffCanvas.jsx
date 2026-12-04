@@ -7153,15 +7153,9 @@ export default function TakeoffCanvas() {
       setTimeout(() => setPrepStatus((st) => (st?.phase === "done" ? null : st)), 6000);
     } finally { prepRunningRef.current = false; }
   }
-  // run it whenever the project's drawings change (and on open, for sheets not yet indexed)
-  const sheetsSig = sheets.map((sh) => sh.name).join("|");
-  useEffect(() => {
-    if (!sheets.length) return;
-    if (!aiEnabled && !(titleBox.number || titleBox.title)) return;
-    const t = setTimeout(() => { prepareProject(); }, 2500);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiEnabled, sheetsSig, !!(titleBox.number || titleBox.title)]);
+  // Sheets are named only when the estimator asks (More → Rename and sort all
+  // sheets now, or saving an outlined title block): the automatic run on open
+  // guessed too often to be worth the wait.
 
   // ── Find walls: scope from the notes ─────────────────────────────────────
   // The AI reads this sheet's notes / legend / keynotes (and the set's general-
