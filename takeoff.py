@@ -367,6 +367,14 @@ def write_change_log(changed: list[str], brand: dict) -> None:
 # --------------------------------------------------------------------------
 def cmd_build(args) -> None:
     web_root = find_web_root()
+    # on-device text reading (PaddleOCR): stage its model files into the site so
+    # drawings whose lettering is linework can be read. Downloaded once, then
+    # checked against pinned hashes; a failure only leaves OCR switched off.
+    if os.environ.get("VITE_OCR", "").lower() != "off" and (web_root / "scripts" / "stage-ocr-model.mjs").exists():
+        try:
+            run(["node", "scripts/stage-ocr-model.mjs"], cwd=web_root)
+        except Exception as e:  # noqa: BLE001 — never block a build on it
+            log(f"OCR models not staged ({e}); text reading stays off until the next build.")
     run(["npm", "run", "build"], cwd=web_root)
     dist = find_dist(web_root)
     publish_licenses(dist, load_brand())

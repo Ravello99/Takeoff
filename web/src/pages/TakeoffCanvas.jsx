@@ -1208,7 +1208,7 @@ export default function TakeoffCanvas() {
   const [pageReader] = useState(() => createPageReader({
     session: ocrSession,
     cache: createPageCache({ metaGet, metaPut }),
-    onLines: (key, lines) => onIndexed(key, ocrSheetIndex(key, lines)),
+    onLines: (key, lines) => { textSpansRef.current.delete(key); onIndexed(key, ocrSheetIndex(key, lines)); },
     // reads never overlap in the worker: each waits for it to be idle
     idle: () => getOcrClient().whenIdle(),
   }));
@@ -5445,6 +5445,8 @@ export default function TakeoffCanvas() {
     if (!segs || segs.length < 400) { setCommitMsg("This sheet has no vector linework (likely a scan) — Find walls reads CAD lines."); return; }
     setCommitMsg("Finding walls…");
     await new Promise((r) => setTimeout(r, 30));
+    await ensureLettering(tp.key, "so the wall tags can be read");
+    setCommitMsg("Finding walls…");
     const texts = await ensureTextSpans(tp.key);
     const tags = conditions.map((c) => c.finish_tag).filter(Boolean);
     let res;
@@ -5541,6 +5543,7 @@ export default function TakeoffCanvas() {
   async function schedBoxed(key, r) {
     const st = schedTeachRef.current;
     if (!st) return;
+    await ensureLettering(key, "so the schedule's text can be used");
     const spans = await ensureTextSpans(key).catch(() => []);
     const text = textIn(spans, r);
     const needsRead = !text && aiEnabled;
@@ -6875,7 +6878,29 @@ export default function TakeoffCanvas() {
     const page = await pdf.getPage(pg);
     const vp = page.getViewport({ scale: 1 });
     const tc = await page.getTextContent();
-    return { toks: pageRuns(tc, vp), vp, tc };
+    let toks = pageRuns(tc, vp);
+    if (toks.length < 3) {
+      const ocr = pageReader.lines(key);
+      if (ocr?.length) toks = ocr.filter((w) => w.str && w.str.trim()).map((w) => ({ str: w.str, x: w.x / RENDER_SCALE, y: w.y / RENDER_SCALE, h: w.h / RENDER_SCALE, w: w.w / RENDER_SCALE }));
+    }
+    return { toks, vp, tc };
+  }
+  // A sheet with no text layer gets read once (on-device, cached): returns true
+  // when its lettering is now available as text.
+  async function ensureLettering(key, why = "so tags and room names can be used") {
+    if (!ocrEnabled() || isStitchKey(key)) return false;
+    const first = await ensureTextSpans(key).catch(() => []);
+    if (first.length >= 3) return true;
+    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); return true; }
+    await lookupSheet(key).catch(() => null);
+    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); return true; }
+    const a = await ocrAvailability().catch(() => null);
+    if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) return false;
+    setCommitMsg(`This sheet's lettering is drawn as lines — reading it once ${why}. It takes a minute and is saved for next time…`);
+    const r = await readSheet(key).catch(() => null);
+    textSpansRef.current.delete(key);
+    if (!r?.ok) { setCommitMsg(r?.message || "Couldn't read this sheet's lettering — carrying on without it."); return false; }
+    return true;
   }
   const titleBoxRef = useRef(titleBox); titleBoxRef.current = titleBox;
   // a 0–1 box of a sheet as a PNG data URL (for the vision model)
@@ -7380,6 +7405,16 @@ export default function TakeoffCanvas() {
         }
       }
     } catch { /* no text layer — labels simply stay absent */ } finally { release(); }
+    // no text layer (a scan, or a CAD plot whose lettering is linework): the
+    // on-device read of the page (PaddleOCR) stands in, in the same panel px
+    if (spans.length < 3) {
+      const ocr = pageReader.lines(key);
+      if (ocr?.length) {
+        for (const w of ocr) if (w.str && /[\p{L}\p{N}]/u.test(w.str)) spans.push({ str: w.str, x0: w.x, y0: w.y - w.h, x1: w.x + w.w, y1: w.y, ocr: true });
+      } else {
+        return joinAbuttingSpans(spans);   // not read yet — not remembered, so a later read is picked up
+      }
+    }
     // runs pdf.js split mid-tag ("WB" + "-" + "01") rejoin — the MCP textSpans
     // does the same, so the Symbol tool labels exactly what the agent reads
     const joined = joinAbuttingSpans(spans);
