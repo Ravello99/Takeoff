@@ -232,6 +232,7 @@ import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
 import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from "../lib/sheetRotation.js";
+import { cleanupSheet, CLEAN_GROUPS } from "../lib/sheetCleanup";
 import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
 import { boxText, sheetNumberFrom } from "../lib/sheetIndex";
@@ -5436,6 +5437,9 @@ export default function TakeoffCanvas() {
   const [wfMenu, setWfMenu] = useState(null);   // right-click menu on a review run: { x, y, id, line }
   const rightDownRef = useRef(null);            // where a right press started (a right-DRAG pans; a right-CLICK opens the menu)
 
+  // clean-up before Find walls: { key, res, off:Set, firm, resolve } while the estimator looks
+  const [cleanReview, setCleanReview] = useState(null);
+  const cleanRef = useRef(new Map());   // sheetKey → { labels, off } the wall finder honours
   async function runFindWalls() {
     const tp = focusPanel;
     if (!tp || !tp.img.w) { setCommitMsg("Open a sheet first."); return; }
@@ -5446,12 +5450,30 @@ export default function TakeoffCanvas() {
     setCommitMsg("Finding walls…");
     await new Promise((r) => setTimeout(r, 30));
     await ensureLettering(tp.key, "so the wall tags can be read");
-    setCommitMsg("Finding walls…");
     const texts = await ensureTextSpans(tp.key);
+    // clean-up first: border, details, grid lines and dimensions are left out —
+    // shown faded on the plan for a quick look before the walls are found
+    setCommitMsg("Cleaning up the sheet…");
+    await new Promise((r) => setTimeout(r, 20));
+    let cleaned = null;
+    try { cleaned = cleanupSheet({ segs, meta: segMetaRef.current.get(tp.key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp }); } catch { cleaned = null; }
+    if (cleaned) {
+      const firm = firmName(texts, tp.img.w, tp.img.h);
+      let keepIn = [];
+      try { keepIn = JSON.parse(localStorage.getItem(`vt_clean:${firm || "_"}`) || "[]"); } catch { keepIn = []; }
+      const off = new Set(CLEAN_GROUPS.map((g) => g.key).filter((k) => !keepIn.includes(k)));
+      const go = await new Promise((resolve) => setCleanReview({ key: tp.key, res: cleaned, off, firm, resolve }));
+      setCleanReview(null);
+      if (!go) { setCommitMsg("Find walls cancelled."); return; }
+      cleanRef.current.set(tp.key, { labels: cleaned.labels, off: go });
+      try { localStorage.setItem(`vt_clean:${firm || "_"}`, JSON.stringify(CLEAN_GROUPS.map((g) => g.key).filter((k) => !go.has(k)))); } catch { /* storage off */ }
+    }
+    setCommitMsg("Finding walls…");
+    await new Promise((r) => setTimeout(r, 20));
     const tags = conditions.map((c) => c.finish_tag).filter(Boolean);
     let res;
     try {
-      res = findWalls({ segs, meta: segMetaRef.current.get(tp.key), width: segWidthRef.current.get(tp.key), lum: segLumRef.current.get(tp.key), texts, pxPerFt: 1 / upp, tags });
+      res = findWalls({ ...wallInputs(tp.key, null), texts, pxPerFt: 1 / upp, tags });
     } catch (err) { setCommitMsg("Find walls failed on this sheet: " + (err?.message || err)); return; }
     if (!res.walls.length) { setCommitMsg("No walls found — this sheet may draw walls as single lines or fills."); return; }
     // the wall checker: score every run; likely junk starts dropped, doubtful runs are marked
@@ -5659,11 +5681,15 @@ export default function TakeoffCanvas() {
     const segs = vectorSegsRef.current.get(key);
     const meta = segMetaRef.current.get(key), width = segWidthRef.current.get(key), lum = segLumRef.current.get(key);
     const geo = layerGeoRef.current.get(key);
-    const L = layerOnly && geo?.layerIds ? geo.layerIds.indexOf(layerOnly.id) : -1;
-    if (L < 0 || !geo?.layerOf) return { segs, meta, width, lum };
+    const L = layerOnly && geo?.layerIds && geo?.layerOf ? geo.layerIds.indexOf(layerOnly.id) : -1;
+    // the clean-up's left-out groups (border, details, grid, dimensions)
+    const cl = cleanRef.current.get(key);
+    const drop = cl && cl.labels.length === (segs.length >> 2) ? new Set(CLEAN_GROUPS.filter((g) => cl.off.has(g.key)).map((g) => g.id)) : null;
+    if (L < 0 && !drop?.size) return { segs, meta, width, lum };
     const s2 = [], m2 = [], w2 = [], l2 = [];
-    for (let i = 0; i < geo.layerOf.length; i++) {
-      if (geo.layerOf[i] !== L) continue;
+    for (let i = 0; i < (segs.length >> 2); i++) {
+      if (L >= 0 && geo.layerOf[i] !== L) continue;
+      if (drop && drop.has(cl.labels[i])) continue;
       s2.push(segs[4 * i], segs[4 * i + 1], segs[4 * i + 2], segs[4 * i + 3]);
       if (meta) m2.push(meta[i]); if (width) w2.push(width[i]); if (lum) l2.push(lum[i]);
     }
@@ -6890,17 +6916,62 @@ export default function TakeoffCanvas() {
   async function ensureLettering(key, why = "so tags and room names can be used") {
     if (!ocrEnabled() || isStitchKey(key)) return false;
     const first = await ensureTextSpans(key).catch(() => []);
-    if (first.length >= 3) return true;
-    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); return true; }
+    if (first.length >= 3) { if (first.some((sp) => sp.ocr)) readSideways(key); return true; }
+    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); readSideways(key); return true; }
     await lookupSheet(key).catch(() => null);
-    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); return true; }
+    if (pageReader.lines(key)?.length) { textSpansRef.current.delete(key); readSideways(key); return true; }
     const a = await ocrAvailability().catch(() => null);
     if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) return false;
     setCommitMsg(`This sheet's lettering is drawn as lines — reading it once ${why}. It takes a minute and is saved for next time…`);
     const r = await readSheet(key).catch(() => null);
     textSpansRef.current.delete(key);
     if (!r?.ok) { setCommitMsg(r?.message || "Couldn't read this sheet's lettering — carrying on without it."); return false; }
+    readSideways(key);   // in the background: labels that run up the sheet
     return true;
+  }
+  // ── sideways lettering: the reader reads left to right, so room names and
+  // labels drawn running up the sheet are missed. A second read of the page
+  // turned a quarter-turn clockwise catches them; their boxes are turned back.
+  // Saved per document page, like the main read.
+  const sidewaysRef = useRef(new Map());   // sheetKey → spans (rot 90) from the turned read
+  async function readSideways(key) {
+    if (sidewaysRef.current.has(key) || isStitchKey(key)) return;
+    sidewaysRef.current.set(key, []);
+    const { file, page: pg } = parseSheetKey(key);
+    let hash = null;
+    try { hash = typeof store.pdfHash === "function" ? await store.pdfHash(file) : null; } catch { hash = null; }
+    const ck = hash ? `ocrside:v1:${hash}:${pg}:${rotationOf(key)}` : null;
+    try {
+      const hit = ck ? await metaGet(ck) : null;
+      if (Array.isArray(hit)) { sidewaysRef.current.set(key, hit); textSpansRef.current.delete(key); return; }
+    } catch { /* read it */ }
+    try {
+      const page = await (await docFor(file)).getPage(pg);
+      const base = page.getViewport({ scale: RENDER_SCALE });   // as shown (any turn already in it)
+      const turned = Object.create(page);
+      // the PDF's own turn + a quarter; the page's wrapper adds any turn made in the app
+      turned.getViewport = (o = {}) => page.getViewport({ ...o, rotation: ((page.rotate || 0) + 90) % 360 });
+      const tv = turned.getViewport({ scale: RENDER_SCALE });
+      await getOcrClient().whenIdle();
+      const words = await boxReadWords(turned, RENDER_SCALE, { x0: 0, y0: 0, x1: tv.width, y1: tv.height }, () => true)();
+      const H0 = base.height;
+      const have = (pageReader.lines(key) || []).map((w) => [w.x, w.y - w.h, w.x + w.w, w.y]);
+      const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+      const out = [];
+      for (const w of words || []) {
+        const str = (w.str || "").trim();
+        if (str.length < 2 || !/[\p{L}\p{N}]/u.test(str) || (w.confidence != null && w.confidence < 0.6)) continue;
+        // turned (xr, yr) ← shown (x, y): x = yr, y = H0 − xr
+        const box = [w.y - w.h, H0 - (w.x + w.w), w.y, H0 - w.x];
+        if (box[3] - box[1] < (box[2] - box[0]) * 1.2) continue;          // came out flat here: it was ordinary text, read already
+        const area = (box[2] - box[0]) * (box[3] - box[1]);
+        if (have.some((b) => overlap(b, box) > 0.4 * area)) continue;
+        out.push({ str, x0: box[0], y0: box[1], x1: box[2], y1: box[3], rot: 90, ocr: true });
+      }
+      sidewaysRef.current.set(key, out);
+      textSpansRef.current.delete(key);
+      if (ck) metaPut(ck, out).catch(() => {});
+    } catch { sidewaysRef.current.delete(key); }
   }
   const titleBoxRef = useRef(titleBox); titleBoxRef.current = titleBox;
   // a 0–1 box of a sheet as a PNG data URL (for the vision model)
@@ -7411,6 +7482,7 @@ export default function TakeoffCanvas() {
       const ocr = pageReader.lines(key);
       if (ocr?.length) {
         for (const w of ocr) if (w.str && /[\p{L}\p{N}]/u.test(w.str)) spans.push({ str: w.str, x0: w.x, y0: w.y - w.h, x1: w.x + w.w, y1: w.y, ocr: true });
+        for (const sp of sidewaysRef.current.get(key) || []) spans.push(sp);
       } else {
         return joinAbuttingSpans(spans);   // not read yet — not remembered, so a later read is picked up
       }
@@ -13138,6 +13210,25 @@ export default function TakeoffCanvas() {
                   </g>
                 );
               })}
+              {/* clean-up review: what is left out, in its group's colour */}
+              {cleanReview && (() => {
+                const tp = panelByKey(cleanReview.key);
+                const segs = vectorSegsRef.current.get(cleanReview.key);
+                if (!tp || !segs) return null;
+                const lab = cleanReview.res.labels;
+                return (
+                  <g transform={`translate(${tp.xOffset} 0)`} pointerEvents="none" data-clean-overlay>
+                    <rect x={0} y={0} width={tp.img.w} height={tp.img.h} fill="#fff" fillOpacity={0.35} />
+                    {CLEAN_GROUPS.map((g) => {
+                      if (!cleanReview.off.has(g.key)) return null;
+                      let d = "", n = 0;
+                      for (let i = 0; i < lab.length && n < 80000; i++) if (lab[i] === g.id) { d += `M${segs[4 * i].toFixed(1)} ${segs[4 * i + 1].toFixed(1)}L${segs[4 * i + 2].toFixed(1)} ${segs[4 * i + 3].toFixed(1)}`; n++; }
+                      return <path key={g.key} d={d} stroke={g.color} strokeWidth={Math.max(1.5, 2.5 / tf.scale)} strokeOpacity={0.9} fill="none" />;
+                    })}
+                    {cleanReview.res.planArea && cleanReview.off.has("details") && <rect x={cleanReview.res.planArea[0]} y={cleanReview.res.planArea[1]} width={cleanReview.res.planArea[2] - cleanReview.res.planArea[0]} height={cleanReview.res.planArea[3] - cleanReview.res.planArea[1]} fill="none" stroke="#16a34a" strokeWidth={2 / tf.scale} strokeDasharray={`${8 / tf.scale} ${5 / tf.scale}`} />}
+                  </g>
+                );
+              })()}
               {/* place copies: the copied group riding the cursor */}
               {placing && (() => {
                 const pts = placedPts(placing);
@@ -13385,6 +13476,27 @@ export default function TakeoffCanvas() {
           </div>
 
           {!(view === "gallery" || view === "picker") && <DrawingProgress importing={importing} transfers={transfers} />}
+          {cleanReview && (
+            <div data-clean-bar onPointerDown={(e) => e.stopPropagation()} style={{ position: "absolute", left: "50%", top: 10, transform: "translateX(-50%)", zIndex: 32, maxWidth: "calc(100% - 24px)", padding: "10px 14px", background: "var(--paper-bright)", border: "1px solid var(--cobalt)", boxShadow: "0 6px 20px rgba(0,0,0,.16)", fontSize: 13 }}>
+              <div style={{ fontWeight: 700, marginBottom: 6 }}>Clean-up before finding walls <span style={{ fontWeight: 400, color: "var(--ink-muted)" }}>— coloured lines are left out; the green box is the plan</span></div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center" }}>
+                {CLEAN_GROUPS.map((g) => {
+                  const n = cleanReview.res.counts[g.key] || 0;
+                  return (
+                    <label key={g.key} style={{ display: "inline-flex", alignItems: "center", gap: 5, opacity: n ? 1 : 0.5, cursor: n ? "pointer" : "default" }}>
+                      <input type="checkbox" disabled={!n} checked={n > 0 && cleanReview.off.has(g.key)} onChange={(e) => { const off = new Set(cleanReview.off); if (e.target.checked) off.add(g.key); else off.delete(g.key); setCleanReview({ ...cleanReview, off }); }} />
+                      <span style={{ width: 12, height: 3, background: g.color, display: "inline-block" }} />
+                      {g.label} <span style={{ color: "var(--ink-muted)" }}>({n.toLocaleString()})</span>
+                    </label>
+                  );
+                })}
+                <span style={{ flex: 1 }} />
+                <button type="button" onClick={() => cleanReview.resolve(null)} style={{ border: "1px solid var(--ink-faint)", background: "transparent", padding: "5px 12px", cursor: "pointer" }}>Cancel</button>
+                <button type="button" autoFocus onClick={() => cleanReview.resolve(cleanReview.off)} style={{ border: "1px solid var(--cobalt)", background: "var(--cobalt)", color: "#fff", padding: "5px 14px", cursor: "pointer", fontWeight: 700 }}>Looks right — find walls →</button>
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 4 }}>Untick a group to keep it in. Your choices are remembered for this architect.</div>
+            </div>
+          )}
           {placing && (
             <div data-place-bar onPointerDown={(e) => e.stopPropagation()} style={{ position: "absolute", left: "50%", bottom: 18, transform: "translateX(-50%)", zIndex: 31, display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "var(--paper-bright)", border: "1px solid var(--cobalt)", boxShadow: "0 6px 20px rgba(0,0,0,.16)", fontSize: 13, whiteSpace: "nowrap" }}>
               <b>Placing {clipGroupRef.current?.items.length} takeoff{clipGroupRef.current?.items.length === 1 ? "" : "s"}</b>
@@ -13722,7 +13834,7 @@ export default function TakeoffCanvas() {
                 <button type="button" onClick={() => setWallSetup(null)} title="Close (Esc)" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
               </div>
               {s.remembered && <div style={{ fontSize: 12, padding: "4px 8px", margin: "6px 0 2px", background: "#f5f3ff", border: "1px solid #c4b5fd" }}>Using what you taught for {s.firm} ({s.examples.length} example{s.examples.length === 1 ? "" : "s"}{s.tag ? ", the tag symbol" : ""}{s.existing ? ", the existing pen" : ""}). <button type="button" onClick={forgetTeaching} style={{ border: "none", background: "none", color: "var(--cobalt)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 12 }}>Start fresh</button></div>}
-              {row(1, "Box the floor plan", !!s.area, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {row(1, cleanRef.current.get(s.key)?.off?.has("details") ? "Box the floor plan (optional — found automatically)" : "Box the floor plan", !!s.area, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "area")} onClick={() => arm("area")}>{s.tool === "area" ? "Drag a box around the plan…" : s.area ? "Redraw" : "Draw the box"}</button>
                 <span style={{ opacity: 0.65, fontSize: 12 }}>Everything outside — title block, schedules, details — is ignored.</span>
               </div>)}
