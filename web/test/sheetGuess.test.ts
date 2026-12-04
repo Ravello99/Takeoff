@@ -22,3 +22,15 @@ test("partition flags and title case", () => {
   assert.equal(guessSheetInfo("E1", "LEVEL 1 PLAN").interior_partitions, false);
   assert.equal(guessSheetInfo("A9", "PLAN OF THE LOBBY").title, "Plan of the Lobby");
 });
+
+import { cleanBoxText, sheetNumberFrom } from "../src/lib/sheetIndex.ts";
+test("field labels are dropped from box text", () => {
+  assert.equal(cleanBoxText("Drawing:"), "");
+  assert.equal(cleanBoxText("F / Drawing:"), "");
+  assert.equal(cleanBoxText("Drawing: / Ground Floor Plan"), "Ground Floor Plan");
+  assert.equal(cleanBoxText("DRAWING TITLE: / GROUND FLOOR / PLAN"), "GROUND FLOOR PLAN");
+  assert.equal(cleanBoxText("Drawing List"), "Drawing List");
+  assert.equal(sheetNumberFrom("Drawing No. / A203"), "A203");
+  assert.equal(sheetNumberFrom("SHEET NO. A2.01"), "A2.01");
+  assert.equal(sheetNumberFrom("Drawing:"), "");
+});

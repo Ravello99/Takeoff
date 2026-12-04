@@ -73,9 +73,27 @@ export function boxText(tokens: Tok[], width: number, height: number, box: NormB
   return out.length > budget ? out.slice(0, budget) : out;
 }
 
+// Title blocks print field labels ("DRAWING:", "SHEET NO.", "TITLE:") beside
+// the values; an outlined box usually takes the label in too.
+const LABEL = String.raw`(?:DRAWING|DWG|SHEET|PAGE)\s*(?:NO\.?|NUMBER|NUM|#|TITLE|NAME)?|TITLE|PROJECT(?:\s*(?:NO\.?|NUMBER|NAME))?|SCALE|DATE|DRAWN\s*BY|CHECKED\s*BY|REVISION|REV\.?|JOB\s*(?:NO\.?|NUMBER)`;
+const LABEL_ROW = new RegExp(`^\\s*(?:${LABEL})\\s*[:.]?\\s*$`, "i");
+const LABEL_COLON = new RegExp(`\\b(?:${LABEL})\\s*:`, "gi");
+const LABEL_NO = /\b(?:DRAWING|DWG|SHEET|PAGE)\s*(?:NO\.?|NUMBER|NUM|#)(?=\s|$)/gi;
+
+/** Box text (rows joined by " / ") without the field labels, rows run
+ * together, and stray single letters dropped: "Drawing: / Ground Floor / Plan"
+ * → "Ground Floor Plan". "" when nothing but labels was read. */
+export function cleanBoxText(text: string): string {
+  const rows = String(text || "").split(/\s+\/\s+/)
+    .filter((r) => !LABEL_ROW.test(r))
+    .map((r) => r.replace(LABEL_COLON, " ").replace(LABEL_NO, " ").replace(/\s+/g, " ").trim())
+    .filter((r) => (r.match(/[A-Za-z0-9]/g) || []).length >= 2);
+  return rows.join(" ").replace(/\s+/g, " ").trim();
+}
+
 /** A sheet number out of the text in the number box ("SHEET NO. A2.01" → "A2.01"). */
 export function sheetNumberFrom(text: string): string {
-  const s = String(text || "").toUpperCase().replace(/SHEET\s*(NO\.?|NUMBER|#)?\s*:?/g, " ");
+  const s = cleanBoxText(String(text || "").toUpperCase()).toUpperCase() || "";
   const m = s.match(/\b([A-Z]{1,3}[-.\s]?\d{1,3}(?:[.-]\d{1,3})?[A-Z]?)\b/);
   return m ? m[1].replace(/\s+/, "") : "";
 }

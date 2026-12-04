@@ -235,7 +235,7 @@ import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from
 import { cleanupSheet, CLEAN_GROUPS } from "../lib/sheetCleanup";
 import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
-import { boxText, sheetNumberFrom, guessSheetInfo } from "../lib/sheetIndex";
+import { boxText, sheetNumberFrom, guessSheetInfo, cleanBoxText } from "../lib/sheetIndex";
 import { ocrCacheKey } from "../lib/ocr/pageCache";
 import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
@@ -7002,26 +7002,36 @@ export default function TakeoffCanvas() {
   }
   async function readSheetBox(key, box) {
     const { toks, vp } = await pageToks(key);
-    return boxText(toks, vp.width, vp.height, box) || (await ocrBoxText(key, box));
+    // the text layer often holds only the field label ("Drawing:") while the
+    // value is drawn as lines: then the text reader reads the box
+    const t = boxText(toks, vp.width, vp.height, box);
+    return cleanBoxText(t) ? t : (await ocrBoxText(key, box)) || t;
   }
   // The on-device text reader (OCR) over one outlined box of a sheet: "" when
   // OCR is off or unavailable, or it read nothing there. Not cached; a box is
   // small, so it's a second or two.
+  const ocrBoxMissRef = useRef("");   // why the last box read couldn't run, for the naming summary
   async function ocrBoxText(key, box) {
-    if (!box || !ocrEnabled() || isStitchKey(key)) return "";
+    if (!box || isStitchKey(key)) return "";
+    if (!ocrEnabled()) { ocrBoxMissRef.current = "the on-device text reader is turned off"; return ""; }
     try {
       const a = await ocrAvailability();
-      if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) return "";
+      if (!a || ["disabled", "uninstalled", "error"].includes(a.state)) {
+        ocrBoxMissRef.current = a?.state === "uninstalled" ? "the text reader's model isn't installed on the server (the build's OCR step didn't run)" : a?.state === "error" ? `the text reader failed to start (${a.message || "error"})` : "the text reader is turned off";
+        return "";
+      }
       const { file, page: pg } = parseSheetKey(key);
       const page = await (await docFor(file)).getPage(pg);
       const vp = page.getViewport({ scale: 1 });
-      const pad = 0.004, rs = RENDER_SCALE;
+      // read sharper than the page view: title-block lettering is small
+      const pad = 0.004, rs = RENDER_SCALE * 2;
       const rect = {
         x0: Math.max(0, Math.min(box[0], box[2]) - pad) * vp.width * rs, y0: Math.max(0, Math.min(box[1], box[3]) - pad) * vp.height * rs,
         x1: Math.min(1, Math.max(box[0], box[2]) + pad) * vp.width * rs, y1: Math.min(1, Math.max(box[1], box[3]) + pad) * vp.height * rs,
       };
       const r = await pageReader.readBox({ file, rs, rect, getPage: async () => page });
-      if (!r.ok || !r.lines.length) return "";
+      if (!r.ok) { ocrBoxMissRef.current = `the text reader stopped (${r.message || r.status})`; return ""; }
+      if (!r.lines.length) return "";
       const toks = r.lines.filter((w) => w.str && w.str.trim()).map((w) => ({ str: w.str, x: w.x / rs, y: w.y / rs, h: w.h / rs, w: w.w / rs }));
       return boxText(toks, vp.width, vp.height, box);
     } catch { return ""; }
@@ -7053,23 +7063,30 @@ export default function TakeoffCanvas() {
       }
       const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return force || !si || !(si.kind || si.number || si.title); });   // a rotation-only entry is not an index yet
       const tb = tbNow;
+      ocrBoxMissRef.current = "";
+      let named = 0;
+      const blank = [];
       for (let i = 0; i < todo.length; i++) {
         setPrepStatus({ phase: "Naming and sorting sheets", done: i, total: todo.length });
         const k = todo[i];
         try {
           // the text layer in the outlined spots, else the on-device text reader
           const { toks, vp } = await pageToks(k);
+          // (labels like "Drawing:" are dropped; a box that held only a label
+          // is read again by the text reader)
           let num = tb.number ? sheetNumberFrom(boxText(toks, vp.width, vp.height, tb.number)) : "";
-          let title = tb.title ? boxText(toks, vp.width, vp.height, tb.title).trim() : "";
+          let title = tb.title ? cleanBoxText(boxText(toks, vp.width, vp.height, tb.title)) : "";
           if (tb.number && !num) num = sheetNumberFrom(await ocrBoxText(k, tb.number)) || "";
-          if (tb.title && !title) title = (await ocrBoxText(k, tb.title)).trim();
-          if (!num && !title) continue;
+          if (tb.title && title.replace(/[^A-Za-z]/g, "").length < 3) title = cleanBoxText(await ocrBoxText(k, tb.title)) || title;
+          if (!num && !title) { blank.push(k); continue; }
+          named++;
           const info = guessSheetInfo(num, title);
           setSheetInfo((m) => ({ ...m, [k]: { ...info, ...(m[k]?.rotation ? { rotation: m[k].rotation } : {}) } }));
         } catch { /* an unreadable page keeps its old name */ }
       }
       setPrepStatus({ phase: "done", done: 1, total: 1 });
       setTimeout(() => setPrepStatus((st) => (st?.phase === "done" ? null : st)), 6000);
+      if (todo.length) setCommitMsg(`Named ${named} of ${todo.length} sheets from the outlined spots.${blank.length ? ` ${blank.length} read nothing there${ocrBoxMissRef.current ? ` — ${ocrBoxMissRef.current}` : " — check the outline covers the number and title on those sheets"}.` : ""}`);
     } finally { prepRunningRef.current = false; }
   }
   // Sheets are named only when the estimator asks (More → Rename and sort all
