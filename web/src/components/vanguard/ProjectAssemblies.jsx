@@ -25,7 +25,8 @@ const sidesOf = (c) => c.board_sides ?? (sidesBase((c.materials || []).find((m) 
 const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || "");
 
 export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetParam, onSetWallHeight, onApplyTemplate, onMeasure, onClose, onLinkPrices, unpricedCount = 0,
-  focusId = null, units = "imperial", conditionColumns = [] }) {
+  focusId = null, units = "imperial", conditionColumns = [], renderSource = null, onShowSource = null }) {
+  const [zoom, setZoom] = useState(null);   // { ref, tag } — the schedule picture shown large
   const [scope, setScope] = useState(() => (focusId && !usedCondIds.has(focusId) ? "all" : "used"));   // "used" | "all"
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(() => new Set(focusId ? [focusId] : []));   // rows showing their details
@@ -66,6 +67,7 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
         <b>{c.finish_tag}</b>
         <small title={c.spec?.description || ""}>{c.spec?.description || (t?.shape_count ? "" : "not taken off yet")}</small>
       </span>
+      {renderSource && c.source_ref?.key && <SourceThumb refInfo={c.source_ref} render={renderSource} tag={c.finish_tag} onOpen={() => setZoom({ ref: c.source_ref, tag: c.finish_tag })} />}
     </td>
   );
   // conditional items (MR board in washrooms…) — each its own variable: how much of this wall it covers
@@ -235,6 +237,39 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
           </section>
         ))}
       </div>
+      {zoom && (
+        <div className="pa-zoom" role="dialog" aria-label={`${zoom.tag} on the schedule`} onMouseDown={(e) => { if (e.target === e.currentTarget) setZoom(null); }}>
+          <div className="pa-zoom-card">
+            <div className="pa-zoom-head">
+              <b>{zoom.tag}</b><span className="pa-muted"> · as drawn on {zoom.ref.sheet || "the schedule"}</span>
+              <span style={{ flex: 1 }} />
+              {onShowSource && <button className="pa-btn" onClick={() => { const r = zoom.ref; setZoom(null); onShowSource(r); }}>Open the sheet</button>}
+              <button className="pa-close" onClick={() => setZoom(null)} aria-label="Close">×</button>
+            </div>
+            <SourceThumb refInfo={zoom.ref} render={renderSource} tag={zoom.tag} big />
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+// the schedule box an assembly was read from, as a picture (small in the row,
+// large in the lightbox) — drawn from the PDF on demand
+function SourceThumb({ refInfo, render, tag, onOpen = null, big = false }) {
+  const [url, setUrl] = useState(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setUrl(null); setFailed(false);
+    render(refInfo, big ? 1800 : 520).then((u) => { if (live) setUrl(u); }, () => { if (live) setFailed(true); });
+    return () => { live = false; };
+  }, [refInfo, render, big]);
+  if (failed) return big ? <p className="pa-muted">Couldn't draw the schedule picture (is the sheet still in the project?).</p> : null;
+  if (big) return url ? <img className="pa-zoom-img" src={url} alt={`${tag} as drawn on the schedule`} /> : <p className="pa-muted">Drawing the schedule…</p>;
+  return (
+    <button type="button" className="pa-thumb" onClick={onOpen} title={`${tag} as drawn on ${refInfo.sheet || "the schedule"} — click to enlarge`}>
+      {url ? <img src={url} alt={`${tag} on the schedule`} /> : <span className="pa-thumb-wait" />}
+    </button>
   );
 }

@@ -5667,6 +5667,10 @@ export default function TakeoffCanvas() {
     const fresh = [], updates = [];
     for (const r of rows) {
       const tpl = wallToAssembly(r.wall);
+      // the schedule box it came from, kept on the assembly for its picture
+      const en = st.entries.find((e) => e.id === r.entryId);
+      const dims = en && (panelImgs[en.key] || panelByKey(en.key)?.img);
+      if (en && dims?.w) tpl.source_ref = { key: en.key, sheet: labelFor({ key: en.key }) || en.key, rect: [en.rect[0] / dims.w, en.rect[1] / dims.h, en.rect[2] / dims.w, en.rect[3] / dims.h] };
       const ex = conditions.find((c) => (c.finish_tag || "").trim().toUpperCase() === tpl.finish_tag.trim().toUpperCase());
       if (ex && r.update) updates.push([ex, tpl]); else if (!ex) fresh.push(tpl);
       vanguardApi("POST", "/api/ai/feedback", { json: { log_id: r.logId, final: [{ ...r.wall, included: true }] } }).catch(() => {});
@@ -5675,7 +5679,7 @@ export default function TakeoffCanvas() {
       const u = updates.find(([ex]) => ex.id === c.id);
       if (!u) return c;
       const inst = instantiateTemplate(u[1]);
-      return { ...inst, id: c.id, created_at: c.created_at, color: c.color, fill: c.fill, hatch: c.hatch, updated_at: nowIso() };
+      return { ...inst, id: c.id, created_at: c.created_at, color: c.color, fill: c.fill, hatch: c.hatch, updated_at: nowIso(), ...(inst.source_ref || c.source_ref ? { source_ref: inst.source_ref || c.source_ref } : {}) };
     }));
     if (fresh.length) addScheduleAssemblies(fresh);
     setSchedTeach(null);
@@ -5957,6 +5961,34 @@ export default function TakeoffCanvas() {
     setupPatch((x) => ({ examples: [...x.examples.filter((e) => e.runId !== w.id), { runId: w.id, ex: exampleOf(w, t) }], pending: null }));
   }
   // the AI boxes (and the examples, each with its wall marked) as one picture for Read schedule
+  // an assembly's picture: the schedule box it was read from, cut from the PDF
+  // (works for sheets that aren't open); cached per box
+  const sourceThumbs = useRef(new Map());
+  async function renderSourceThumb(ref, maxPx = 900) {
+    const id = `${ref.key}|${ref.rect.join(",")}|${maxPx}`;
+    if (sourceThumbs.current.has(id)) return sourceThumbs.current.get(id);
+    const job = (async () => {
+      const { file, page: pg } = parseSheetKey(ref.key);
+      const page = await (await docFor(file)).getPage(pg);
+      const base = page.getViewport({ scale: 1 });
+      const [a, b, c, d] = ref.rect;
+      const pad = 0.004;
+      const x0 = Math.max(0, Math.min(a, c) - pad) * base.width, y0 = Math.max(0, Math.min(b, d) - pad) * base.height;
+      const w = (Math.min(1, Math.max(a, c) + pad) * base.width) - x0, h = (Math.min(1, Math.max(b, d) + pad) * base.height) - y0;
+      const scale = Math.min(6, maxPx / Math.max(w, h, 1));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(2, Math.round(w * scale)); cv.height = Math.max(2, Math.round(h * scale));
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+      await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale, offsetX: -x0 * scale, offsetY: -y0 * scale }), background: "#ffffff" }).promise;
+      const url = cv.toDataURL("image/png");
+      cv.width = cv.height = 0;
+      return url;
+    })();
+    sourceThumbs.current.set(id, job);
+    job.catch(() => sourceThumbs.current.delete(id));
+    return job;
+  }
   async function renderCropCanvas(key, r) {
     const tp = panelByKey(key);
     const { file, page: pg } = parseSheetKey(key);
@@ -14882,6 +14914,8 @@ export default function TakeoffCanvas() {
           conditions={conditions} shapes={shapes} usedCondIds={usedCondIds} templates={templates}
           onUpdate={updateCondById}
           onSetParam={setCondParamById}
+          renderSource={renderSourceThumb}
+          onShowSource={(ref) => { setProjAsmOpen(false); setProjAsmFocus(null); goToSheet(ref.key); setCommitMsg(`Opened ${ref.sheet || "the sheet"} — the schedule this assembly was read from.`); }}
           focusId={projAsmFocus}
           units={units} conditionColumns={conditionColumns}
           onSetWallHeight={setWallHeightEverywhere}

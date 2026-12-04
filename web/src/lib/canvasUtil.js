@@ -72,7 +72,9 @@ export const instantiateTemplate = (t) => ({
   // Vanguard wall build inputs and conditional variables (lib/assembly.js) travel with the template
   ...Object.fromEntries(["board_to", "ceiling_height_ft", "board_above_ceiling_ft", "board_height_ft", "fire_rated", "board_sides", "insul_type", "insul_height_ft", "insul_sf_per_bag"].filter((k) => t[k] != null).map((k) => [k, t[k]])),
   ...(Array.isArray(t.variables) && t.variables.length ? { variables: t.variables.map((v) => ({ ...v })) } : {}),
-  ...(t.spec && typeof t.spec === "object" ? { spec: { ...t.spec } } : {}),   // Vanguard — assembly description travels with the template   // #136 — deep-copied like grout: a template's roll spec must never be shared by reference
+  ...(t.spec && typeof t.spec === "object" ? { spec: { ...t.spec } } : {}),
+  // Vanguard — where in the drawings it was read from (sheet key + box, 0–1): its picture on Estimate details
+  ...(t.source_ref && t.source_ref.key ? { source_ref: { ...t.source_ref, rect: [...(t.source_ref.rect || [])] } } : {}),   // Vanguard — assembly description travels with the template   // #136 — deep-copied like grout: a template's roll spec must never be shared by reference
   // instantiateMaterial (lib/materials.js) deep-copies the nested grout
   // geometry — a shallow spread here aliased the CT-1 seed's one grout object
   // into every fresh-workspace condition across every project in the session
