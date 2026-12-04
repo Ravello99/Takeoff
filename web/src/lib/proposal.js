@@ -138,7 +138,7 @@ ul { margin: 4px 0 8px 18px; padding: 0; } li { margin: 2px 0; }
 .small { font-size: 9pt; color: #555; }
 </style></head><body>
 <div class="head">${company.company_logo ? `<img src="${esc(company.company_logo)}" alt="">` : `<div style="font:700 18pt/1 Arial;color:#0B2556">${esc(name)}</div>`}
-<div class="co"><b>${esc(name)}</b>${contact}</div></div>
+<div class="co">${company.company_logo ? `<b>${esc(name)}</b>` : ""}${contact}</div></div>
 <table class="meta"><tr><td>TO:</td><td>${esc(p.to)}${p.to_address ? `<br>${esc(p.to_address).replace(/\n/g, "<br>")}` : ""}</td></tr>
 <tr><td>DATE:</td><td>${esc(p.date)}</td></tr>
 <tr><td>PROJECT:</td><td>${esc(p.project)}</td></tr>${p.reference ? `<tr><td>REF:</td><td>${esc(p.reference)}</td></tr>` : ""}</table>
