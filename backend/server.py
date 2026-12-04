@@ -1054,9 +1054,13 @@ class Handler(BaseHTTPRequestHandler):
             cfg = get_settings(c)
             if not ai_ready(cfg):
                 return self.send_json(200, {"state": "off"})
-            if m == "GET":
-                return self.send_json(200, {k: AI_WARM[k] for k in ("state", "at", "error", "ms")} | {"starting": AI_WARM["busy"]})
-            return self.send_json(200, ai_warm(cfg))
+            try:
+                if m == "GET":
+                    return self.send_json(200, {**{k: AI_WARM.get(k) for k in ("state", "at", "error", "ms")}, "starting": AI_WARM.get("busy", False)})
+                return self.send_json(200, ai_warm(cfg))
+            except Exception as e:  # noqa: BLE001 — the status light must never break the page
+                sys.stderr.write(f"[takeoff] ai warm: {e!r}\n")
+                return self.send_json(200, {"state": "offline", "error": str(e)[:200], "starting": False})
         if p == ["ai", "chat"] and m == "POST":
             return self.ai_chat(c, me)
         if p == ["ai", "build-assembly"] and m == "POST":
@@ -1434,7 +1438,7 @@ class Handler(BaseHTTPRequestHandler):
         img = str(body.get("image") or "")
         if not re.match(r"^data:image/(png|jpeg|webp);base64,", img) or len(img) > 8 * 1024 * 1024:
             raise ApiError(400, "Send the crop as a PNG or JPEG image.")
-        kind = "item" if body.get("kind") == "item" else "entry"
+        kind = body.get("kind") if body.get("kind") in ("item", "tag") else "entry"
         prompt = ("This is a crop of a construction drawing's wall/partition schedule. Transcribe ALL the text in it exactly, "
                   "one line per printed line, top to bottom — keep sizes, fractions, gauges, spacings, ratings and abbreviations "
                   "as written (e.g. 5/8\" GYPSUM BOARD, 6\" 18 GA. STEEL STUDS @ 16\" o.c.). Include the wall type mark "
@@ -1443,10 +1447,14 @@ class Handler(BaseHTTPRequestHandler):
             prompt = ("This is a crop of a construction drawing's wall schedule listing materials. Transcribe the text exactly, one "
                       "line per printed line, keeping sizes, fractions, gauges, spacings and abbreviations. Leading dashes can be "
                       "dropped. Output only the text, nothing else.")
+        if kind == "tag":
+            prompt = ("This is a crop of ONE wall-type or door tag symbol from a construction floor plan (a diamond, hexagon, "
+                      "circle or box with a short code inside, e.g. W3, W12A, P2, D-01). Reply with ONLY the code written inside "
+                      "the symbol, exactly as printed, nothing else. If nothing is readable, reply with a single dash.")
         model = ai_model(cfg)
         t0 = time.time()
         out = ai_request(cfg, "/chat/completions", {
-            "model": model, "temperature": 0, "max_tokens": 600,
+            "model": model, "temperature": 0, "max_tokens": 600 if kind != "tag" else 12,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": img}}, {"type": "text", "text": prompt}]}],
         })
@@ -1458,6 +1466,8 @@ class Handler(BaseHTTPRequestHandler):
         reply = re.sub(r"^```[a-z]*\n?|```$", "", reply).strip()
         lines = [re.sub(r"^\s*[-–•]\s*", "", ln).strip() for ln in reply.splitlines()]
         text = "\n".join(ln for ln in lines if ln)[:2000]
+        if kind == "tag":
+            text = "" if text.strip() in ("-", "—") else re.sub(r"\s+", "", text.splitlines()[0] if text else "")[:12]
         c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
                   ("read_crop_text", me["id"], None, model, reply, json.dumps({"text": text, "kind": kind}), ms, time.time()))
         return self.send_json(200, {"text": text, "ms": ms})

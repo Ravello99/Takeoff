@@ -232,6 +232,7 @@ import { normalizeWall, wallToAssembly } from "../lib/aiSchedule";
 import { setStockStuds, fixAssemblyStuds } from "../lib/studSize.js";
 import { repriceLinked, lineIsPriced } from "../lib/catalogMatch.js";
 import { setRotations, rotationOf, rotatingTask, rotateNorm, rotateMarkup } from "../lib/sheetRotation.js";
+import { outlineOnly, pickSegs, segIndex, glyphOf, clusterGlyphs, glyphSimilarity, glyphToString, glyphFromString } from "../lib/tagGlyphs";
 import TitleBoxPicker from "../components/vanguard/TitleBoxPicker.jsx";
 import { boxText, sheetNumberFrom } from "../lib/sheetIndex";
 import { ocrCacheKey } from "../lib/ocr/pageCache";
@@ -5694,8 +5695,17 @@ export default function TakeoffCanvas() {
           const lum = segLumRef.current.get(tp.key);
           const m = matchSymbol(saved.tagFp, segs, { scale: (1 / saved.ppf) / upp, ...(lum ? { lum } : {}) });   // upp_seed / upp_target
           const k = (1 / upp) / saved.ppf;
-          const marks = tagMarksAt(m.matches.map((x) => x.at), [saved.half[0] * k, saved.half[1] * k], spans);
-          if (marks.length) s.tag = { rect: null, fp: saved.tagFp, half: [saved.half[0] * k, saved.half[1] * k], marks, fromMemory: true };
+          const half = [saved.half[0] * k, saved.half[1] * k];
+          const centers = m.matches.map((x) => x.at);
+          const marks = tagMarksAt(centers, half, spans);
+          if (marks.length >= Math.max(3, centers.length * 0.5)) s.tag = { rect: null, fp: saved.tagFp, half, marks, fromMemory: true };
+          else if (centers.length >= 3) {
+            // lettering drawn as lines: group the copies, name them from what was taught
+            const gg = glyphGroups(segs, centers, half, false);
+            const t = { rect: null, mode: "glyph", fp: saved.tagFp, half, ...gg, marks: [], fromMemory: true };
+            setTimeout(() => labelGlyphGroups(t, tp.key).then(() => setWallSetup((x) => (x && x.tag === t ? { ...x, tag: { ...t, marks: glyphMarksOf(t) } } : x))), 0);
+            s.tag = t;
+          }
         } catch { /* the remembered symbol doesn't read on this sheet */ }
       }
     }
@@ -5766,25 +5776,42 @@ export default function TakeoffCanvas() {
       const known = forDoors ? [] : conditions.filter(isWallCond).map((c) => c.finish_tag || "").filter(Boolean);
       const sample = spans.find((t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3] && TAG_LIKE.test((t.str || "").trim().toUpperCase()); });
       // a drawn bubble → find every copy of it; text and a leader only → every tag in that lettering
-      let res = null;
-      try { res = sweepSymbols(segs, [[r[0], r[1]], [r[2], r[3]]], lum ? { lum } : {}); } catch { res = null; }
+      // the bubble is searched for by its OUTLINE only — the letters inside differ
+      // from copy to copy (and on a CAD plot they are linework, not text)
+      let res = null, oseg = null;
+      try {
+        oseg = pickSegs(segs, outlineOnly(segs, r), lum);
+        res = sweepSymbols(oseg.segs, [[r[0], r[1]], [r[2], r[3]]], oseg.per ? { lum: oseg.per } : {});
+      } catch { res = null; }
       const symbolOk = res && res.seed.segments >= 3 && res.matches.length <= 600;
-      let marks = symbolOk ? tagMarksAt([res.seed.center, ...res.matches.map((m) => m.at)], half, spans) : [];
-      let mode = "symbol", fp = null, style = null;
+      const centers = symbolOk ? [res.seed.center, ...res.matches.map((m) => m.at)] : [];
+      let marks = symbolOk ? tagMarksAt(centers, half, spans) : [];
+      let mode = "symbol", fp = null, style = null, glyph = null;
       if (marks.length < 3 && sample) {
         marks = tagMarksByStyle(spans, sample, known);
         mode = "text";
         style = { h: (sample.y1 - sample.y0) * s.upp, w: (sample.x1 - sample.x0) * s.upp, str: sample.str.trim() };
       } else if (symbolOk) {
-        try { fp = fingerprintSymbol(segs, [[r[0], r[1]], [r[2], r[3]]], lum); } catch { fp = null; }
+        try { fp = fingerprintSymbol(oseg.segs, [[r[0], r[1]], [r[2], r[3]]], oseg.per || undefined); } catch { fp = null; }
+        // no text inside the bubbles: group the copies by how their lettering looks
+        if (marks.length < Math.max(3, centers.length * 0.5)) {
+          glyph = glyphGroups(segs, centers, half, forDoors);
+          mode = "glyph";
+          marks = forDoors ? centers.map(([x, y]) => ({ tag: "DOOR", x, y, h: half[1] })) : [];
+        }
       }
       if (forDoors) {
         // door marks keep to the boxed tag's own family (D-01, D-02…)
         const pre = (t) => (t.match(/^[A-Z]+/) || [""])[0];
         const fam = sample ? pre(sample.str.trim().toUpperCase()) : "";
-        if (fam) marks = marks.filter((m) => pre(m.tag) === fam);
+        if (mode !== "glyph" && fam) marks = marks.filter((m) => pre(m.tag) === fam);
         setupPatch({ doorTag: { rect: r, mode, fp, style, half, marks }, tool: null });
         setCommitMsg(marks.length ? `Found ${marks.length} door tags.` : "Couldn't read a door tag there — box one, tight around it and its text.");
+      } else if (mode === "glyph") {
+        const t = { rect: r, mode, fp, half, ...glyph, marks: [] };
+        labelGlyphGroups(t, s.key);
+        setupPatch({ tag: t, tool: null });
+        setCommitMsg(`Found ${centers.length} copies of that tag in ${glyph.groups.length} different lettering${glyph.groups.length === 1 ? "" : "s"}. This drawing's lettering is linework, so name each group once below${aiEnabled ? " — the AI is reading them for you" : ""}.`);
       } else {
         setupPatch({ tag: { rect: r, mode, fp, style, half, marks }, tool: null });
         setCommitMsg(marks.length ? `Found ${marks.length} wall tags${mode === "text" ? " (read by their lettering — no bubble around them)" : ""}.` : "Couldn't read a tag there — box one tag, tight around it and its text.");
@@ -5792,6 +5819,78 @@ export default function TakeoffCanvas() {
       return true;
     }
     return true;
+  }
+  // ── tags whose lettering is linework: copies grouped by how they look ──
+  function glyphGroups(segs, centers, half, forDoors) {
+    const idx = segIndex(segs, 2 * Math.max(half[0], half[1]));
+    const gl = centers.map(([x, y]) => glyphOf(segs, idx, x, y, half[0], half[1]));
+    const ids = forDoors ? gl.map(() => -1) : clusterGlyphs(gl);
+    const groups = [];
+    ids.forEach((id, k) => {
+      if (id < 0) return;
+      let g = groups.find((x) => x.id === id);
+      if (!g) groups.push((g = { id, count: 0, x: centers[k][0], y: centers[k][1], glyph: gl[k], label: "", thumb: null, reading: false }));
+      g.count++;
+    });
+    groups.sort((a, b) => b.count - a.count);
+    return { groups, gmarks: centers.map(([x, y], k) => ({ x, y, g: ids[k] })).filter((m) => m.g >= 0) };
+  }
+  // labelled groups → the tag marks Find walls uses
+  const glyphMarksOf = (t) => {
+    const lab = new Map(t.groups.filter((g) => g.label).map((g) => [g.id, g.label.trim().toUpperCase()]));
+    return t.gmarks.filter((m) => lab.has(m.g)).map((m) => ({ tag: lab.get(m.g), x: m.x, y: m.y, h: t.half[1] }));
+  };
+  function patchGlyphGroup(id, p) {
+    setWallSetup((s) => {
+      if (!s?.tag || s.tag.mode !== "glyph") return s;
+      const groups = s.tag.groups.map((g) => (g.id === id ? { ...g, ...p } : g));
+      const t = { ...s.tag, groups };
+      return { ...s, tag: { ...t, marks: glyphMarksOf(t) } };
+    });
+  }
+  // names from memory (this architect's lettering), pictures, then the AI for the rest
+  async function labelGlyphGroups(t, key) {
+    let saved = null;
+    try { const firm = wallSetupRef.current?.firm; saved = firm ? JSON.parse(localStorage.getItem(teachKey(firm)) || "null") : null; } catch { saved = null; }
+    const known = (saved?.glyphs || []).map((x) => ({ g: glyphFromString(x.g), label: x.label })).filter((x) => x.g);
+    for (const g of t.groups) {
+      let best = null, bv = 0.82;
+      for (const k of known) { const v = glyphSimilarity(g.glyph, k.g); if (v >= bv) { bv = v; best = k.label; } }
+      if (best) g.label = best;
+    }
+    t.marks = glyphMarksOf(t);
+    const list = t.groups.slice(0, 40);
+    for (const g of list) {
+      try {
+        const pad = 1.15, r = [g.x - t.half[0] * pad, g.y - t.half[1] * pad, g.x + t.half[0] * pad, g.y + t.half[1] * pad];
+        const c = await renderCropCanvas(key, r);
+        const small = document.createElement("canvas");
+        const k = Math.min(1, 160 / Math.max(c.cv.width, c.cv.height));
+        small.width = Math.max(1, Math.round(c.cv.width * k)); small.height = Math.max(1, Math.round(c.cv.height * k));
+        small.getContext("2d").drawImage(c.cv, 0, 0, small.width, small.height);
+        const big = c.cv.toDataURL("image/png");
+        c.cv.width = c.cv.height = 0;
+        patchGlyphGroup(g.id, { thumb: small.toDataURL("image/png"), big });
+      } catch { /* no picture for this one */ }
+    }
+    if (!aiEnabled) return;
+    const todo = list.filter((g) => !g.label);
+    let i = 0;
+    const worker = async () => {
+      while (i < todo.length) {
+        const g = todo[i++];
+        const cur = wallSetupRef.current?.tag?.groups?.find((x) => x.id === g.id);
+        if (!cur?.big || cur.label) continue;
+        patchGlyphGroup(g.id, { reading: true });
+        try {
+          const r = await vanguardApi("POST", "/api/ai/read-crop-text", { json: { image: cur.big, kind: "tag" } });
+          const txt = String(r.text || "").trim().toUpperCase().replace(/\s+/g, "");
+          const now = wallSetupRef.current?.tag?.groups?.find((x) => x.id === g.id);
+          patchGlyphGroup(g.id, { reading: false, ...(now && !now.label && txt && txt.length <= 8 ? { label: txt, byAi: true } : {}) });
+        } catch { patchGlyphGroup(g.id, { reading: false }); }
+      }
+    };
+    await Promise.all([worker(), worker()]);
   }
   function setupPickExample(tag) {
     const s = wallSetupRef.current;
@@ -5866,11 +5965,14 @@ export default function TakeoffCanvas() {
   }
   function saveTeaching(s) {
     if (!s?.firm) return;
+    let prevGlyphs = [];
+    try { prevGlyphs = JSON.parse(localStorage.getItem(teachKey(s.firm)) || "null")?.glyphs || []; } catch { prevGlyphs = []; }
     try {
       localStorage.setItem(teachKey(s.firm), JSON.stringify({
         firm: s.firm, saved_at: Date.now(), ppf: 1 / s.upp,
         examples: s.examples.map((e) => e.ex), existing: s.existing,
         ...(s.tag?.fp ? { tagFp: s.tag.fp, half: s.tag.half } : {}),
+        ...(s.tag?.mode === "glyph" ? { glyphs: [...(prevGlyphs || []).filter((p) => !s.tag.groups.some((g) => g.label && glyphSimilarity(g.glyph, glyphFromString(p.g) || g.glyph) >= 0.82)), ...s.tag.groups.filter((g) => g.label).map((g) => ({ g: glyphToString(g.glyph), label: g.label.trim().toUpperCase() }))].slice(-80) } : {}),
         ...(s.tag?.style ? { tagStyle: s.tag.style } : {}),
         ...(s.doorTag?.style ? { doorTagStyle: s.doorTag.style } : {}), doorH: s.doorH,
       }));
@@ -5975,7 +6077,8 @@ export default function TakeoffCanvas() {
     const pad = Math.max(10 / upp, 0.25 * Math.max(st.bbox[2] - st.bbox[0], st.bbox[3] - st.bbox[1]));
     const x0 = st.bbox[0] - pad + tp.xOffset, y0 = st.bbox[1] - pad, w = st.bbox[2] - st.bbox[0] + 2 * pad, h = st.bbox[3] - st.bbox[1] + 2 * pad;
     const r = el.getBoundingClientRect();
-    const usableH = Math.max(200, r.height - 190);           // the question card sits along the bottom
+    const cardH = document.querySelector("[data-wall-guide-card]")?.getBoundingClientRect().height || 190;
+    const usableH = Math.max(200, r.height - cardH - 24);    // the question card sits along the bottom
     const scale = clamp(Math.min((r.width - 60) / w, (usableH - 40) / h, 3));
     setTfNow({ x: (r.width - w * scale) / 2 - x0 * scale, y: (usableH - h * scale) / 2 - y0 * scale, scale });
   }
@@ -13558,6 +13661,16 @@ export default function TakeoffCanvas() {
           const card = { position: "absolute", left: "50%", bottom: CANVAS_EDGE, transform: "translateX(-50%)", width: "min(780px, calc(100% - 32px))", maxHeight: "60%", overflowY: "auto", padding: "12px 16px", background: "var(--paper-bright)", border: "1px solid var(--ink-faint)", boxShadow: "var(--shadow-pop)", zIndex: Z.canvasUi, color: "var(--ink)", fontSize: 13 };
           const btn = (on) => ({ display: "inline-flex", alignItems: "center", gap: 6, padding: "6px 10px", border: `1px solid ${on ? "var(--cobalt)" : "var(--ink-faint)"}`, background: on ? "var(--cobalt)" : "var(--paper-bright)", color: on ? "var(--paper-bright)" : "var(--ink)", cursor: "pointer", fontSize: 12.5, fontWeight: 600, lineHeight: 1.1 });
           const arm = (tool) => setupPatch((x) => ({ tool: x.tool === tool ? null : tool, pending: null }));
+          // while boxing or clicking on the plan, the checklist gets out of the way:
+          // a slim bar along the top says what to do and how to stop
+          const ARMED = { area: "Drag a box around the floor plan", tag: "Drag a tight box around ONE wall tag (the bubble and its text)", doortag: "Drag a tight box around ONE door tag", example: "Click a wall of each type on the plan", existing: "Click one existing wall" };
+          if (s.tool && ARMED[s.tool] && s.pending == null) return (
+            <div data-wall-setup-card style={{ position: "absolute", left: "50%", top: 10, transform: "translateX(-50%)", zIndex: Z.canvasUi, display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", background: "var(--cobalt)", color: "#fff", boxShadow: "var(--shadow-pop)", fontSize: 13, fontWeight: 600, maxWidth: "calc(100% - 32px)" }}>
+              <span>{ARMED[s.tool]}…</span>
+              <span style={{ opacity: 0.8, fontWeight: 400 }}>Scroll or Space-drag to move around</span>
+              <button type="button" onClick={() => setupPatch({ tool: null })} style={{ border: "1px solid rgba(255,255,255,.6)", background: "transparent", color: "#fff", padding: "3px 10px", cursor: "pointer", fontSize: 12.5 }}>{s.tool === "example" ? "Done" : "Cancel"}</button>
+            </div>
+          );
           const row = (n, title, done, body) => (
             <div style={{ display: "flex", gap: 10, alignItems: "flex-start", padding: "7px 0", borderTop: n > 1 ? "1px dashed var(--ink-faint)" : "none" }}>
               <span style={{ width: 20, height: 20, borderRadius: 10, flexShrink: 0, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, background: done ? "#10b981" : "var(--paper-shadow)", color: done ? "#fff" : "var(--ink-muted)" }}>{done ? "✓" : n}</span>
@@ -13580,9 +13693,28 @@ export default function TakeoffCanvas() {
               </div>)}
               {row(2, "Box one wall tag", !!s.tag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "tag")} onClick={() => arm("tag")}>{s.tool === "tag" ? "Drag tight around one tag bubble…" : s.tag ? "Box another" : "Box a tag"}</button>
-                {s.tag?.marks?.length ? <span style={{ fontSize: 12 }}>Found <b>{s.tag.marks.length}</b> tags: {Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t, n]) => `${t} ×${n}`).join(", ")}</span>
-                  : <span style={{ opacity: 0.65, fontSize: 12 }}>The app finds every copy of that symbol; the text inside each is the wall type.</span>}
+                {s.tag?.mode === "glyph" ? <span style={{ fontSize: 12 }}><b>{s.tag.gmarks.length}</b> tags in <b>{s.tag.groups.length}</b> letterings — {s.tag.groups.filter((g) => g.label).length} named</span>
+                  : s.tag?.marks?.length ? <span style={{ fontSize: 12 }}>Found <b>{s.tag.marks.length}</b> tags: {Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t, n]) => `${t} ×${n}`).join(", ")}</span>
+                  : <span style={{ opacity: 0.65, fontSize: 12 }}>Box just the bubble with its text. The app finds every copy and reads what each says.</span>}
               </div>)}
+              {s.tag?.mode === "glyph" && (
+                <div data-glyph-groups style={{ margin: "2px 0 6px 30px", padding: "8px", background: "#f5f3ff", border: "1px solid #c4b5fd" }}>
+                  <div style={{ fontSize: 12, marginBottom: 6 }}>This drawing's lettering is drawn as lines, so the tags are grouped by how they look. <b>Type what each group says</b> (e.g. W3){aiEnabled ? " — the AI fills in what it can read; check them" : ""}. Leave a group blank to ignore it.</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 6 }}>
+                    {s.tag.groups.slice(0, 40).map((g) => (
+                      <label key={g.id} style={{ display: "flex", alignItems: "center", gap: 6, padding: 4, background: "#fff", border: `1px solid ${g.label ? "#a78bfa" : "var(--ink-faint)"}` }}>
+                        {g.thumb ? <img src={g.thumb} alt="" style={{ width: 54, height: 54, objectFit: "contain", background: "#fff", flexShrink: 0 }} /> : <span style={{ width: 54, height: 54, display: "inline-block", background: "var(--paper-shadow)", flexShrink: 0 }} />}
+                        <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                          <input value={g.label} placeholder={g.reading ? "reading…" : "type it"} onChange={(e) => patchGlyphGroup(g.id, { label: e.target.value.toUpperCase(), byAi: false })}
+                            style={{ width: "100%", padding: "3px 5px", fontSize: 13, fontWeight: 700, fontFamily: "var(--f-mono)" }} />
+                          <span style={{ fontSize: 11, opacity: 0.7 }}>×{g.count}{g.byAi ? " · AI read" : ""}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  {s.tag.groups.length > 40 && <div style={{ fontSize: 11.5, opacity: 0.7, marginTop: 4 }}>{s.tag.groups.length - 40} rarer letterings not shown — box the tag tighter if there are a lot of these.</div>}
+                </div>
+              )}
               {row("2b", "Box one door tag (D-01…)", !!s.doorTag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "doortag")} onClick={() => arm("doortag")}>{s.tool === "doortag" ? "Drag tight around one door tag…" : s.doorTag ? "Box another" : "Box a door tag"}</button>
                 <span style={{ fontSize: 12 }}>Door height</span>
