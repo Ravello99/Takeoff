@@ -121,7 +121,10 @@ Return ONLY one JSON object, no prose:
  "board": "base board type, e.g. 5/8\" Type X", "layers_per_side": number or null, "sides": 1 or 2,
  "height": "to deck" or "above ceiling" or the text shown, "fire_rating": "", "insulation": "e.g. 3\" mineral wool or \"\"",
  "stc": "", "shaft_wall": false, "furring": false,
- "head_seal": "fire" (fire-rated sealant / firestop caulking at the top and bottom of the wall) | "smoke" (smoke sealant / acoustical-smoke sealant) | "" — as the entry lists it; for a fire-rated wall with no sealant named, "fire",
+ "head_seal": "fire" (fire-rated sealant / firestop caulking at the top and bottom of the wall) | "smoke" (smoke sealant / acoustical-smoke sealant) | "" — as the entry lists it. Schedules often DON'T list it:
+   assume "fire" for any fire-rated wall (an hour rating like 45 MIN / 1 HR / 2 HR, a UL / ULC design number such as U419 or W415, "fire separation"),
+   and "smoke" for a smoke partition / smoke barrier that isn't fire-rated,
+ For "fire_rating", give the rating even when it's only in the type mark or symbol (e.g. a tag "W3-1H" or a rating bubble) or implied by a UL / ULC design number — write it like "1 HR (ULC W415)".
  CEILINGS:
  "ceiling_type": "act" (lay-in acoustic tile) | "drywall_grid" (gypsum board on a drywall suspension grid) | "drywall_channel" (gypsum board on carrying + furring channel / black iron) | "other",
  "tile_size": "2x2" or "2x4" or "", "tile_product": "e.g. USG Radar #2120, or \"\"", "grid": "e.g. 15/16\" white exposed tee, or \"\"",

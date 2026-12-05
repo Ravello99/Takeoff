@@ -42,12 +42,11 @@ export function normalizeWall(w) {
     fire_rating: str(w?.fire_rating),
     // the sealant at the head and base of the wall: fire or smoke, as listed;
     // a rated wall with none named gets fire sealant
-    head_seal: (() => {
-      const v = str(w?.head_seal).toLowerCase();
-      if (v === "fire" || v === "smoke") return v;
-      const rated = str(w?.fire_rating) && !/^(n\/?a|none|non[- ]?rated|0\s*h(r|our)?s?|-)$/i.test(str(w?.fire_rating));
-      return /smoke\s*seal/i.test(`${w?.notes} ${w?.description}`) ? "smoke" : rated ? "fire" : "";
-    })(),
+    // the sealant at the head and base of the wall. Schedules often don't
+    // list it: it's assumed from the rating — any hour rating, UL/ULC design
+    // or "fire separation" → fire sealant; a smoke partition → smoke sealant
+    head_seal: sealFor(w),
+    rating_hours: ratingHours(w),
     insulation: str(w?.insulation),
     stc: str(w?.stc),
     shaft_wall: w?.shaft_wall === true || /shaft/i.test(`${w?.description} ${w?.notes}`),
@@ -119,10 +118,12 @@ export function ceilingToAssembly(w) {
 
 // fire / smoke caulking at the top and bottom of a rated wall: 4 beads per LF
 // of wall (head and base, both sides) at ~30 LF of bead per tube
-function withHeadSeal(t, seal) {
+function withHeadSeal(t, seal, hours) {
   if (!seal) return t;
-  const name = seal === "smoke" ? "Smoke sealant (tube), top & bottom of wall" : "Fire-rated sealant (tube), top & bottom of wall";
-  const note = "head-of-wall and base joints, both sides — as the rated assembly lists";
+  const hr = hours ? `${hours} HR ` : "";
+  const name = seal === "smoke" ? "Smoke sealant (tube), top & bottom of wall" : `Fire-rated sealant (tube), top & bottom of ${hr}wall`;
+  const note = seal === "smoke" ? "head-of-wall and base joints, both sides — smoke partition"
+    : `head-of-wall and base joints, both sides — ${hr ? `${hr}rated assembly` : "rated assembly (hours not stated)"}; assumed from the rating where the schedule doesn't list it`;
   const mats = t.materials || [];
   const ac = mats.findIndex((m) => /^Acoustic sealant/i.test(m.name));
   // smoke sealant usually is the acoustical sealant line, named as listed
@@ -131,10 +132,37 @@ function withHeadSeal(t, seal) {
   return t;
 }
 
+const NOT_RATED = /^(n\/?a|none|non[- ]?(fire[- ]?)?rated|0\s*(h|hr|hrs|hour|hours)?|-|—)$/i;
+const allText = (w) => [w?.fire_rating, w?.description, w?.notes, w?.tag, w?.stc && "", ...(Array.isArray(w?.variables) ? w.variables.map((v) => `${v.label} ${v.with}`) : [])].filter(Boolean).join(" ");
+/** the hour rating a wall type carries (0 = not rated, null = rated, hours unknown) */
+export function ratingHours(w) {
+  const fr = str(w?.fire_rating);
+  if (fr && NOT_RATED.test(fr)) return 0;
+  const t = allText(w);
+  const m = t.match(/(\d+\s*[- ]\s*\d\s*\/\s*\d|\d\s*\/\s*\d|\d+(?:\.\d+)?)\s*-?\s*(h|hr|hrs|hour|hours)\b/i) || t.match(/\b(45|60|90|120|180)\s*-?\s*min/i);
+  if (m) {
+    if (/min/i.test(m[0])) return Number(m[1]) / 60;
+    const mixed = m[1].match(/^(\d+)\s*[- ]\s*(\d)\s*\/\s*(\d)$/), frac = m[1].match(/^(\d)\s*\/\s*(\d)$/);
+    if (mixed) return Number(mixed[1]) + Number(mixed[2]) / Number(mixed[3]);
+    if (frac) return Number(frac[1]) / Number(frac[2]);
+    return Number(m[1]) || null;
+  }
+  if (/\b(UL|ULC|cUL)\b|\b(U|V|W)\s?-?\s?\d{3}\b|fire\s*(separation|rated|resistance|wall|barrier|partition)/i.test(t) && !/non[- ]?rated/i.test(t)) return null;
+  return 0;
+}
+/** "fire" | "smoke" | "" — the sealant at the head and base of the wall */
+export function sealFor(w) {
+  const v = str(w?.head_seal).toLowerCase();
+  if (v === "fire" || v === "smoke") return v;
+  const h = ratingHours(w);
+  if (h !== 0) return "fire";   // rated (hours known or not): fire sealant, which is smoke-rated too
+  return /smoke\s*(partition|barrier|separation|seal|tight|compartment)/i.test(allText(w)) ? "smoke" : "";
+}
+
 /** One reviewed wall (or ceiling) type → an assembly (template) ready for the library or a project. */
 export function wallToAssembly(w) {
   if (w.kind === "ceiling") return ceilingToAssembly(w);
-  return withHeadSeal(wallToAssemblyBase(w), w.head_seal);
+  return withHeadSeal(wallToAssemblyBase(w), w.head_seal ?? sealFor(w), w.rating_hours ?? ratingHours(w));
 }
 function wallToAssemblyBase(w) {
   const t = clone(byTag(baseFor(w)) || byTag("W1"));
