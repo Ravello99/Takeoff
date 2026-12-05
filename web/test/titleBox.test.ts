@@ -16,3 +16,21 @@ test("sheet number out of the box text", () => {
   assert.equal(sheetNumberFrom("A 201"), "A201");
   assert.equal(sheetNumberFrom("DRAWN BY"), "");
 });
+
+test("sideways titles are read in place and in order", async () => {
+  const { boxText } = await import("../src/lib/sheetIndex.ts");
+  // a 1000×800 sheet; a title written bottom-to-top (270°) in a tall box at x 900–940, y 300–700
+  const toks = [
+    { str: "GENERAL", x: 915, y: 600, h: 14, w: 80, ang: 270 },   // baseline start at the bottom, running up
+    { str: "NOTES", x: 915, y: 510, h: 14, w: 60, ang: 270 },
+    { str: "SECOND LINE", x: 935, y: 650, h: 10, w: 100, ang: 270 },
+    // the copyright strip just left of the box, also sideways — its words start inside x but sit outside
+    { str: "THESE DRAWINGS SHALL NOT BE USED", x: 880, y: 760, h: 6, w: 300, ang: 270 },
+    // a horizontal word whose baseline start is inside but which runs out of the box
+    { str: "SPECIFICATIONS", x: 905, y: 690, h: 8, w: 400, ang: 0 },
+  ];
+  const t = boxText(toks as never, 1000, 800, [0.9, 0.375, 0.94, 0.875]);
+  assert.equal(t, "GENERAL NOTES / SECOND LINE");
+  // horizontal titles still read as before
+  assert.equal(boxText([{ str: "I011", x: 100, y: 100, h: 20, w: 60 }] as never, 1000, 800, [0.09, 0.09, 0.18, 0.14]), "I011");
+});

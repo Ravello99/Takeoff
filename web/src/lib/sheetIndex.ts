@@ -56,20 +56,37 @@ export function boxText(tokens: Tok[], width: number, height: number, box: NormB
   if (!box || !width || !height) return "";
   const pad = 0.004;
   const [x0, y0, x1, y1] = [Math.min(box[0], box[2]) - pad, Math.min(box[1], box[3]) - pad, Math.max(box[0], box[2]) + pad, Math.max(box[1], box[3]) + pad];
-  const inside = tokens.filter((t) => {
-    if (!t.str || !t.str.trim()) return false;
-    const cx = (t.x + (t.w || 0) / 2) / width, cy = (t.y - t.h / 2) / height;
-    return cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1;
-  });
-  // rows: tokens whose middles are within half a letter height of each other
-  inside.sort((a, b) => (a.y - a.h / 2) - (b.y - b.h / 2) || a.x - b.x);
-  const rows: Tok[][] = [];
-  for (const t of inside) {
-    const row = rows[rows.length - 1];
-    if (row && Math.abs((row[0].y - row[0].h / 2) - (t.y - t.h / 2)) < Math.max(row[0].h, t.h) * 0.5) row.push(t);
-    else rows.push([t]);
+  // each run's true middle, along its own direction: sideways lettering (a
+  // title written up the title block) runs vertically from its baseline
+  // start, so x + w/2 would put it far outside the spot it really sits in
+  type Placed = { t: Tok; cx: number; cy: number; along: number; up: number; h: number; ang: number };
+  const placed: Placed[] = [];
+  for (const t of tokens) {
+    if (!t.str || !t.str.trim()) continue;
+    const ang = ((((t as Tok & { ang?: number }).ang ?? 0) % 360) + 360) % 360;
+    const rad = (ang * Math.PI) / 180, dx = Math.cos(rad), dy = Math.sin(rad);
+    const len = t.w && t.w > 0 ? t.w : t.str.length * 0.6 * t.h;
+    const cx = t.x + (dx * len) / 2 + (dy * t.h) / 2, cy = t.y + (dy * len) / 2 - (dx * t.h) / 2;
+    if (cx / width < x0 || cx / width > x1 || cy / height < y0 || cy / height > y1) continue;
+    // "up" = toward the glyph tops; the first line of text is furthest up
+    placed.push({ t, cx, cy, along: cx * dx + cy * dy, up: cx * dy - cy * dx, h: t.h, ang });
   }
-  const out = rows.map((r) => r.sort((a, b) => a.x - b.x).map((t) => t.str.trim()).join(" ").replace(/\s+/g, " ")).filter(Boolean).join(" / ");
+  if (!placed.length) return "";
+  // read in the box's main direction (runs at other angles are a stamp or a
+  // note crossing the box: left out when they're the minority)
+  const bucket = (a: number) => Math.round(a / 90) % 4;
+  const counts = [0, 0, 0, 0];
+  for (const p of placed) counts[bucket(p.ang)] += p.t.str.length;
+  const main = counts.indexOf(Math.max(...counts));
+  const inside = placed.filter((p) => bucket(p.ang) === main);
+  inside.sort((a, b) => b.up - a.up || a.along - b.along);
+  const rows: Placed[][] = [];
+  for (const p of inside) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(row[0].up - p.up) < Math.max(row[0].h, p.h) * 0.5) row.push(p);
+    else rows.push([p]);
+  }
+  const out = rows.map((r) => r.sort((a, b) => a.along - b.along).map((p) => p.t.str.trim()).join(" ").replace(/\s+/g, " ")).filter(Boolean).join(" / ");
   return out.length > budget ? out.slice(0, budget) : out;
 }
 
