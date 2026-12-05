@@ -40,6 +40,14 @@ export function normalizeWall(w) {
     to_deck: /deck|structure|u\/s|underside|full height/.test(height) || (w?.shaft_wall === true && !height),
     height_text: str(w?.height),
     fire_rating: str(w?.fire_rating),
+    // the sealant at the head and base of the wall: fire or smoke, as listed;
+    // a rated wall with none named gets fire sealant
+    head_seal: (() => {
+      const v = str(w?.head_seal).toLowerCase();
+      if (v === "fire" || v === "smoke") return v;
+      const rated = str(w?.fire_rating) && !/^(n\/?a|none|non[- ]?rated|0\s*h(r|our)?s?|-)$/i.test(str(w?.fire_rating));
+      return /smoke\s*seal/i.test(`${w?.notes} ${w?.description}`) ? "smoke" : rated ? "fire" : "";
+    })(),
     insulation: str(w?.insulation),
     stc: str(w?.stc),
     shaft_wall: w?.shaft_wall === true || /shaft/i.test(`${w?.description} ${w?.notes}`),
@@ -109,9 +117,26 @@ export function ceilingToAssembly(w) {
   return t;
 }
 
+// fire / smoke caulking at the top and bottom of a rated wall: 4 beads per LF
+// of wall (head and base, both sides) at ~30 LF of bead per tube
+function withHeadSeal(t, seal) {
+  if (!seal) return t;
+  const name = seal === "smoke" ? "Smoke sealant (tube), top & bottom of wall" : "Fire-rated sealant (tube), top & bottom of wall";
+  const note = "head-of-wall and base joints, both sides — as the rated assembly lists";
+  const mats = t.materials || [];
+  const ac = mats.findIndex((m) => /^Acoustic sealant/i.test(m.name));
+  // smoke sealant usually is the acoustical sealant line, named as listed
+  if (seal === "smoke" && ac >= 0) { mats[ac] = { ...mats[ac], name, note }; return t; }
+  t.materials = [...mats, { name, per: 7.5, basis: "linear", unit: "tube", note }];
+  return t;
+}
+
 /** One reviewed wall (or ceiling) type → an assembly (template) ready for the library or a project. */
 export function wallToAssembly(w) {
   if (w.kind === "ceiling") return ceilingToAssembly(w);
+  return withHeadSeal(wallToAssemblyBase(w), w.head_seal);
+}
+function wallToAssemblyBase(w) {
   const t = clone(byTag(baseFor(w)) || byTag("W1"));
   t.finish_tag = w.tag;
   t.category = w.shaft_wall ? "Shaft walls" : w.furring || w.sides === 1 ? "Furring" : "Walls";

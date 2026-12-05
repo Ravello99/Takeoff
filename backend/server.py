@@ -58,6 +58,7 @@ DEFAULT_SCOPE = """IN OUR SCOPE (build these into assemblies):
 - Gypsum board of every type: regular, Type X / Type C, moisture / mould resistant, abuse / impact resistant, sound-attenuating, exterior gypsum soffit board, glass-mat gypsum tile backer
 - Taping and finishing (Level 4 unless noted), corner bead, J / L trims, reveals, control joints
 - Acoustic and thermal batt insulation inside our walls and ceilings (mineral wool, fibreglass), acoustic sealant at our assemblies
+- Fire caulking at the top and bottom of the walls we build where the rated assembly calls for it — fire sealant or smoke sealant at the head-of-wall and base joints, whichever is listed
 - Acoustical ceiling tile (ACT) and its suspended grid, drywall ceilings
 - Steel backing / strapping in our walls where shown
 - Load-bearing cold-formed steel framing (Section 05 40 00) — load-bearing stud walls, joists, box beams and built-up headers, jambs and sills
@@ -67,7 +68,7 @@ USUALLY NOT OURS (leave out of assemblies; mention under notes only if it change
 - Structural (hot-rolled) steel, Unistrut or other sub-structure supports
 - Masonry, concrete block, concrete, air / vapour barriers and membranes on exterior walls, cladding, EIFS
 - Rigid board and spray foam insulation
-- Fire stopping and firestop sealants at penetrations and joints
+- Fire stopping at penetrations through walls and floors (pipes, ducts, conduit, cable trays) and at other trades' joints
 - Painting, primer, wall coverings, tile, cement board for tile, flooring, rubber base, millwork, wood blocking
 - Doors, frames and hardware (supply), glazing, toilet partitions and accessories, corner guards, miscellaneous metals, specialties
 - Mechanical, electrical, plumbing and sprinkler work; demolition, hoarding
@@ -120,6 +121,7 @@ Return ONLY one JSON object, no prose:
  "board": "base board type, e.g. 5/8\" Type X", "layers_per_side": number or null, "sides": 1 or 2,
  "height": "to deck" or "above ceiling" or the text shown, "fire_rating": "", "insulation": "e.g. 3\" mineral wool or \"\"",
  "stc": "", "shaft_wall": false, "furring": false,
+ "head_seal": "fire" (fire-rated sealant / firestop caulking at the top and bottom of the wall) | "smoke" (smoke sealant / acoustical-smoke sealant) | "" — as the entry lists it; for a fire-rated wall with no sealant named, "fire",
  CEILINGS:
  "ceiling_type": "act" (lay-in acoustic tile) | "drywall_grid" (gypsum board on a drywall suspension grid) | "drywall_channel" (gypsum board on carrying + furring channel / black iron) | "other",
  "tile_size": "2x2" or "2x4" or "", "tile_product": "e.g. USG Radar #2120, or \"\"", "grid": "e.g. 15/16\" white exposed tee, or \"\"",
