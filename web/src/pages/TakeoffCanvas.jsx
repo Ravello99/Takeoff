@@ -5667,7 +5667,14 @@ export default function TakeoffCanvas() {
         (area[0] + b[2] * (area[2] - area[0])) * W, (area[1] + b[3] * (area[3] - area[1])) * H,
       ];
       const types = (r.types || []).filter((t) => t.box);
-      if (!types.length) { schedPatch({ busy: "" }); setCommitMsg("The AI didn't find wall or ceiling types there — box each type yourself, or try the whole sheet."); return 0; }
+      if (!types.length) {
+        schedPatch({ busy: "" });
+        const said = String(r.said || "").replace(/\s+/g, " ").trim();
+        setCommitMsg(!said
+          ? `The AI came back with no answer${r.finish === "length" ? " (it ran out of room before answering)" : ""} — on Ollama, raise its context length (OLLAMA_CONTEXT_LENGTH=32768) and restart it, then try again.`
+          : `The AI didn't find wall or ceiling types there — it answered: “${said.slice(0, 220)}${said.length > 220 ? "…" : ""}”. Box each type yourself, or try the whole sheet.`);
+        return 0;
+      }
       const notes = r.notes_box ? textIn(spans, toPx(r.notes_box)).slice(0, 1500) : "";
       const base = Date.now().toString(36);
       setSchedTeach((st) => st && {

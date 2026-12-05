@@ -2002,7 +2002,10 @@ class Handler(BaseHTTPRequestHandler):
         c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
                   ("find_types", me["id"], hashlib.sha256(img.encode()).hexdigest()[:16], model, raw[:20000],
                    json.dumps({"types": types, "notes_box": notes}), int((time.time() - t0) * 1000), time.time()))
-        return self.send_json(200, {"types": types[:40], "notes_box": notes})
+        # nothing found: say what came back, so a blank or cut-off answer
+        # (too small a context window, thinking that ran out of room) shows up
+        said = {} if types else {"said": raw[:400], "finish": answer_of(out)[1] or ""}
+        return self.send_json(200, {"types": types[:40], "notes_box": notes, **said})
 
     def ai_read_specs(self, c, me):
         """Pages of the specifications (text) → the product requirements on them."""

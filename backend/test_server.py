@@ -370,6 +370,10 @@ class ServerTest(unittest.TestCase):
             self.assertEqual([t["tag"] for t in out["types"]], ["C"])
             self.assertEqual(out["types"][0]["box"], [0.65, 0.02, 1.0, 0.25])
             self.assertEqual(out["notes_box"], [0.42, 0.76, 0.64, 0.99])
+            self.assertNotIn("said", out)
+            seen["reply"] = "I can see a partition detail but"
+            s, out, _ = admin.req("POST", "/api/ai/find-types", {"image": img})
+            self.assertEqual((out["types"], out["said"]), ([], "I can see a partition detail but"))
             self.assertEqual(admin.req("POST", "/api/ai/find-types", {"image": "nope"})[0], 400)
             self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
             seen.pop("reply")
@@ -392,7 +396,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, bad["walls"]), (200, []))
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
-            self.assertEqual((log["total"], log["reviewed"]), (6, 1))  # (before the text read below; incl. build-assembly, read-specs, find-types and chat)
+            self.assertEqual((log["total"], log["reviewed"]), (7, 1))  # (before the text read below; incl. build-assembly, read-specs, two find-types and chat)
             # thinking is on unless turned off: asked with thinking and room for it
             self.assertTrue(admin.req("GET", "/api/settings/ai")[1]["ai_thinking"])
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1", "source": "A002 p3"})
