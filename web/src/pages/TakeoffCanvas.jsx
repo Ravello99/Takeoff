@@ -5448,23 +5448,9 @@ export default function TakeoffCanvas() {
     await new Promise((r) => setTimeout(r, 30));
     await ensureLettering(tp.key, "so the wall tags can be read");
     const texts = await ensureTextSpans(tp.key);
-    // clean-up first: border, details, grid lines and dimensions are left out —
-    // shown faded on the plan for a quick look before the walls are found
-    setCommitMsg("Cleaning up the sheet…");
-    await new Promise((r) => setTimeout(r, 20));
-    let cleaned = null;
-    try { cleaned = cleanupSheet({ segs, meta: segMetaRef.current.get(tp.key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp, titles: drawingTitles(texts || []) }); } catch { cleaned = null; }
-    if (cleaned) {
-      const firm = firmName(texts, tp.img.w, tp.img.h);
-      let keepIn = [];
-      try { keepIn = JSON.parse(localStorage.getItem(`vt_clean:${firm || "_"}`) || "[]"); } catch { keepIn = []; }
-      const off = new Set(CLEAN_GROUPS.map((g) => g.key).filter((k) => !keepIn.includes(k)));
-      const go = await new Promise((resolve) => setCleanReview({ key: tp.key, res: cleaned, off, firm, resolve }));
-      setCleanReview(null);
-      if (!go) { setCommitMsg("Find walls cancelled."); return; }
-      cleanRef.current.set(tp.key, { labels: cleaned.labels, off: go });
-      try { localStorage.setItem(`vt_clean:${firm || "_"}`, JSON.stringify(CLEAN_GROUPS.map((g) => g.key).filter((k) => !go.has(k)))); } catch { /* storage off */ }
-    }
+    // (no clean-up step: Find walls reads the whole sheet as it did when the
+    // review / verification process was built — the plan box in setup limits it)
+    cleanRef.current.delete(tp.key);
     setCommitMsg("Finding walls…");
     await new Promise((r) => setTimeout(r, 20));
     const tags = conditions.map((c) => c.finish_tag).filter(Boolean);
@@ -5499,10 +5485,11 @@ export default function TakeoffCanvas() {
     setWfSel(new Set());
     setWfSaved(null);
     setCeilGrid(null);
-    // a minute of setup first (plan area, a tag, examples…), then the guided walk-through;
-    // nothing is auto-picked and no AI runs on the walls
+    // straight into the guided walk-through, as when the verification process
+    // was built: each stop is highlighted and zoomed to, the estimator picks the
+    // wall type; nothing is auto-picked and no AI runs on the walls
     setWallGuide(null);
-    openWallSetup(tp, res, wm);
+    startWallGuide(tp, res, map, colors, { trained: !!wm.model, n: wm.model?.n || 0, decisions: wm.decisions, offline: !!wm.offline, dropped: 0, doubtful });
   }
   // ── Read schedule by highlighting ──────────────────────────────────────────
   // Walls AND ceilings, one guided flow per type:
@@ -6680,10 +6667,11 @@ export default function TakeoffCanvas() {
         const sheetText = await ensureTextSpans(key).catch(() => []);
         try { labels = cleanupSheet({ segs: g.segs, meta: g.meta, w: g.w, h: g.h, pxPerFt: ppf, titles: drawingTitles(sheetText) }).labels; } catch { labels = null; }
         const cleaned = labels ? keptInputs(labels, new Set(CLEAN_GROUPS.map((c) => c.key)), g.segs, g.meta, g.width, g.lum) : null;
-        const segs = cleaned && cleaned.kept > 200 ? cleaned.segs : g.segs;
+        const segs = cleaned && cleaned.kept > 200 ? cleaned.segs : g.segs;   // (ceiling grid only)
         if (wallsHand.length) {
           const texts = await ensureTextSpans(key).catch(() => []);
-          const res = findWalls({ segs, meta: cleaned?.meta || g.meta, width: cleaned?.width || g.width, lum: cleaned?.lum || g.lum, texts, pxPerFt: ppf, tags: conditions.map((c) => c.finish_tag).filter(Boolean) });
+          // walls: the whole sheet, as Find walls itself now reads it
+          const res = findWalls({ segs: g.segs, meta: g.meta, width: g.width, lum: g.lum, texts, pxPerFt: ppf, tags: conditions.map((c) => c.finish_tag).filter(Boolean) });
           const found = res.walls.filter((w) => !w.existing).map((w) => [w.a[0], w.a[1], w.b[0], w.b[1]]);
           row.walls = scoreWalls(wallsHand.flatMap((x) => piecesOf(px(x.verts_norm))), found, ppf);
         }
@@ -14215,7 +14203,7 @@ export default function TakeoffCanvas() {
                 <button type="button" onClick={() => setWallSetup(null)} title="Close (Esc)" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
               </div>
               {s.remembered && <div style={{ fontSize: 12, padding: "4px 8px", margin: "6px 0 2px", background: "#f5f3ff", border: "1px solid #c4b5fd" }}>Using what you taught for {s.firm} ({s.examples.length} example{s.examples.length === 1 ? "" : "s"}{s.tag ? ", the tag symbol" : ""}{s.existing ? ", the existing pen" : ""}). <button type="button" onClick={forgetTeaching} style={{ border: "none", background: "none", color: "var(--cobalt)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 12 }}>Start fresh</button></div>}
-              {row(1, cleanRef.current.get(s.key)?.off?.has("details") ? "Box the floor plan (optional — found automatically)" : "Box the floor plan", !!s.area, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {row(1, "Box the floor plan", !!s.area, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "area")} onClick={() => arm("area")}>{s.tool === "area" ? "Drag a box around the plan…" : s.area ? "Redraw" : "Draw the box"}</button>
                 <span style={{ opacity: 0.65, fontSize: 12 }}>Everything outside — title block, schedules, details — is ignored.</span>
               </div>)}
