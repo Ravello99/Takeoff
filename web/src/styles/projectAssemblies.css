@@ -72,3 +72,13 @@
 .pa-zoom-card { background: #fff; border-radius: 12px; padding: 14px 16px; max-width: min(1200px, 96vw); max-height: 92vh; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 16px 48px rgba(16, 24, 40, .3); }
 .pa-zoom-head { display: flex; align-items: center; gap: 8px; }
 .pa-zoom-img { max-width: 100%; max-height: calc(92vh - 80px); object-fit: contain; border: 1px solid #EEF1F5; }
+
+/* Specified products (from the specifications) */
+.pa-specs { margin: 0 20px 10px; padding: 10px 12px; background: #fff; border: 1px solid #E3E7EE; border-radius: 8px; }
+.pa-specs-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pa-spec-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.pa-spec-table th { text-align: left; font-weight: 600; color: #5E6878; padding: 4px 8px; border-bottom: 1px solid #E3E7EE; }
+.pa-spec-table td { padding: 6px 8px; border-bottom: 1px solid #F0F2F6; vertical-align: top; }
+.pa-spec-table small { display: block; color: #5E6878; font-size: 12px; }
+.pa-warn-text { color: #B42318; font-weight: 600; }
+.pa-primary { background: #0B2556 !important; color: #fff !important; border-color: #0B2556 !important; }

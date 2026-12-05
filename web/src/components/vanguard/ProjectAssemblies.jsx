@@ -6,6 +6,7 @@
 // Changes apply to this project only; the company's pre-made set is untouched.
 import { useEffect, useMemo, useState } from "react";
 import { ConditionAppearanceEditor } from "../TakeoffsPanel.jsx";
+import { CATEGORY_LABELS } from "../../lib/specScan.js";
 import { conditionTotals } from "../../lib/totals.js";
 import { wallHeights, sidesBase, INSUL_TYPES, LAYER_OPTIONS, STUD_OC_OPTIONS } from "../../lib/assembly.js";
 import { categoryOf } from "../../lib/categories.js";
@@ -25,7 +26,9 @@ const sidesOf = (c) => c.board_sides ?? (sidesBase((c.materials || []).find((m) 
 const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring/i.test(c.category || "");
 
 export default function ProjectAssemblies({ conditions, shapes, usedCondIds, templates = [], onUpdate, onSetParam, onSetWallHeight, onApplyTemplate, onMeasure, onClose, onLinkPrices, unpricedCount = 0,
-  focusId = null, units = "imperial", conditionColumns = [], renderSource = null, onShowSource = null }) {
+  focusId = null, units = "imperial", conditionColumns = [], renderSource = null, onShowSource = null,
+  specs = undefined, specBusy = "", onScanSpecs = null, onApplySpecs = null, onOpenSpecPage = null }) {
+  const [specsOpen, setSpecsOpen] = useState(true);
   const [zoom, setZoom] = useState(null);   // { ref, tag } — the schedule picture shown large
   const [scope, setScope] = useState(() => (focusId && !usedCondIds.has(focusId) ? "all" : "used"));   // "used" | "all"
   const [query, setQuery] = useState("");
@@ -128,6 +131,38 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
         </div>
         <button className="pa-close" onClick={onClose} aria-label="Close estimate details">×</button>
       </header>
+      {onScanSpecs && (
+        <section className="pa-specs" aria-label="Specified products">
+          <div className="pa-specs-head">
+            <button className="pa-expand" onClick={() => setSpecsOpen((v) => !v)} aria-expanded={specsOpen}>{specsOpen ? "▾" : "▸"}</button>
+            <b>Specified products</b>
+            <span className="pa-muted">
+              {specBusy || (specs === undefined ? "loading…" : specs === null ? "the specifications haven't been scanned yet"
+                : `${specs.items.length} requirement${specs.items.length === 1 ? "" : "s"} from ${specs.pages.length} spec page${specs.pages.length === 1 ? "" : "s"}${specs.by_ai ? "" : " (brands only — AI was off)"}`)}
+            </span>
+            <span style={{ flex: 1 }} />
+            {specs?.items?.length > 0 && onApplySpecs && <button className="pa-btn pa-primary" onClick={onApplySpecs} title="Write the specified brand onto every matching material line of this project's assemblies">Apply to materials</button>}
+            <button className="pa-btn" onClick={onScanSpecs} disabled={!!specBusy}>{specs ? "Scan again" : "Scan the specifications"}</button>
+          </div>
+          {specsOpen && specs?.items?.length > 0 && (
+            <table className="pa-spec-table"><thead><tr><th>For</th><th>Required</th><th>Substitutes</th><th>Where</th></tr></thead>
+              <tbody>{specs.items.map((it, k) => {
+                const page = specs.pages.find((pg) => pg.label === it.source);
+                return (
+                  <tr key={k}>
+                    <td>{CATEGORY_LABELS[it.category] || it.category}{it.product && <small>{it.product}</small>}</td>
+                    <td><b>{it.basis_of_design || it.manufacturers[0]}</b>{(it.basis_of_design ? it.manufacturers : it.manufacturers.slice(1)).length > 0 && <small>also: {(it.basis_of_design ? it.manufacturers : it.manufacturers.slice(1)).join(", ")}</small>}</td>
+                    <td className={it.substitutions === "not allowed" ? "pa-warn-text" : ""}>{it.substitutions === "not allowed" ? "No substitutions" : it.substitutions === "allowed" ? "Or approved equal" : "—"}</td>
+                    <td>{it.section && <span>{it.section} </span>}{page && onOpenSpecPage ? <button className="pa-link" onClick={() => onOpenSpecPage(page.key)}>{it.source}</button> : <span className="pa-muted">{it.source}</span>}
+                      {it.quote && <small title={it.quote}>“{it.quote.slice(0, 80)}{it.quote.length > 80 ? "…" : ""}”</small>}</td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          )}
+          {specsOpen && specs && !specs.items.length && !specBusy && <p className="pa-muted" style={{ margin: "4px 0 0 28px" }}>{specs.pages.length ? "The spec pages found don't name brands for our work." : "No specification pages for our work in this project's PDFs. Add the spec book to the project and scan again."}</p>}
+        </section>
+      )}
       <div className="pa-bar">
         <div className="pa-seg" role="tablist">
           <button role="tab" aria-selected={scope === "used"} className={scope === "used" ? "is-on" : ""} onClick={() => setScope("used")}>On this takeoff <span>{usedCount}</span></button>

@@ -135,6 +135,21 @@ Return ONLY one JSON object, no prose:
                 "kind": "swap" (a material is replaced there) | "add" (something extra there) | "note",
                 "replaces": "the base material it replaces, e.g. 5/8\" Type X", "with": "what goes there instead / extra, e.g. 5/8\" Type X moisture resistant"}]}
 Fill only the fields for its kind (walls or ceilings). Use "" or null when not stated. Do not invent items."""
+SPEC_PROMPT = """You are reading pages of a construction SPECIFICATION (spec book sections or spec notes on drawings)
+for a commercial drywall & acoustics contractor. List every PRODUCT REQUIREMENT that affects what we buy:
+a required or basis-of-design brand / product, the acceptable manufacturers, and whether substitutions are allowed.
+Only what is written on these pages — never add a manufacturer that isn't named in the text.
+Return ONLY JSON, no prose:
+{"items": [{"category": "gypsum_board" | "steel_framing" | "act_tile" | "ceiling_grid" | "insulation" | "fire_sealant" | "acoustic_sealant" | "joint_compound" | "other",
+            "product": "e.g. 5/8\" Type X gypsum board, or 362S125-33 stud",
+            "basis_of_design": "brand + product exactly as written, or \"\"",
+            "manufacturers": ["each acceptable manufacturer as written"],
+            "substitutions": true (\"or approved equal\" / equivalent allowed) | false (\"no substitutions\" / sole source) | null (not stated),
+            "section": "the section number, e.g. 09 29 00", "source": "the page label it came from",
+            "quote": "the few words that state it (under 25 words)"}]}
+Skip products of other trades (see the scope below). If the pages name no products for our work, return {"items": []}."""
+
+
 CHAT_PROMPT = """You are the assistant inside Vanguard Takeoff, a drywall & ceilings takeoff app used by estimators at
 Vanguard Drywall & Acoustics. You can answer questions about this project's takeoff and PROPOSE changes to its
 assemblies. Changes are only proposals: the estimator sees each one and applies it. Be brief and concrete.
@@ -260,6 +275,8 @@ CREATE TABLE IF NOT EXISTS wall_decisions (
   f TEXT NOT NULL, y INTEGER NOT NULL, p REAL, tag TEXT, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS resets (
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS project_specs (
+  project_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
   project_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at REAL NOT NULL, updated_by INTEGER);
 """
@@ -1492,6 +1509,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"state": "offline", "error": str(e)[:200], "starting": False})
         if p == ["ai", "chat"] and m == "POST":
             return self.ai_chat(c, me)
+        if p == ["ai", "read-specs"] and m == "POST":
+            return self.ai_read_specs(c, me)
         if p == ["ai", "build-assembly"] and m == "POST":
             return self.ai_build_assembly(c, me)
         if p == ["ai", "read-crop-text"] and m == "POST":
@@ -1617,6 +1636,17 @@ class Handler(BaseHTTPRequestHandler):
                        "saved_at": time.time(), "saved_by": me["id"]}
                 with gzip.open(folder / f"{safe}.json.gz", "wt", encoding="utf-8") as fh:
                     json.dump(rec, fh)
+                return self.send_json(200, {"ok": True})
+            # specified products read from the specifications (lib/specScan.js)
+            if rest == ["specs"] and m == "GET":
+                row = c.execute("SELECT json, updated_at FROM project_specs WHERE project_id=?", (pid,)).fetchone()
+                return self.send_json(200, {"specs": json.loads(row["json"]) if row else None, "updated_at": row["updated_at"] if row else None})
+            if rest == ["specs"] and m == "PUT":
+                body = self.read_json()
+                if not isinstance(body.get("specs"), dict):
+                    raise ApiError(400, "Invalid specs.")
+                c.execute("INSERT INTO project_specs VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at",
+                          (pid, json.dumps(body["specs"]), time.time()))
                 return self.send_json(200, {"ok": True})
             if rest == ["proposal"] and m == "GET":
                 row = c.execute("SELECT json, updated_at FROM proposals WHERE project_id=?", (pid,)).fetchone()
@@ -1826,6 +1856,33 @@ class Handler(BaseHTTPRequestHandler):
         cur = c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
                         ("chat", me["id"], None, model, reply, json.dumps({"ask": msgs[-1]["content"][:2000], "actions": actions}), ms, time.time()))
         return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "reply": text, "actions": actions})
+
+    def ai_read_specs(self, c, me):
+        """Pages of the specifications (text) → the product requirements on them."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "The AI isn't set up yet — an admin can add it under Team → AI settings.")
+        body = self.read_json()
+        pages = [p_ for p_ in (body.get("pages") or []) if isinstance(p_, dict) and str(p_.get("text") or "").strip()][:20]
+        if not pages:
+            raise ApiError(400, "No specification text to read.")
+        text = "\n\n".join(f"=== PAGE: {str(p_.get('label') or '')[:80]} ===\n{str(p_['text'])[:9000]}" for p_ in pages)[:30000]
+        prompt = SPEC_PROMPT + scope_block(cfg) + "\n\nTHE PAGES:\n" + text
+        t0 = time.time()
+        model = ai_model(cfg)
+        out = ai_request(cfg, "/chat/completions", {"model": model, "temperature": 0, "max_tokens": 2500,
+                                                    "chat_template_kwargs": {"enable_thinking": False},
+                                                    "messages": [{"role": "user", "content": prompt}]})
+        raw = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(raw, list):
+            raw = "".join(part.get("text", "") for part in raw if isinstance(part, dict))
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+        data = extract_json_object(raw) or {}
+        items = data.get("items") if isinstance(data, dict) else None
+        items = [i for i in items if isinstance(i, dict)][:80] if isinstance(items, list) else []
+        cur = c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                        ("read_specs", me["id"], "", model, raw[:20000], json.dumps(items)[:20000], int((time.time() - t0) * 1000), time.time()))
+        return self.send_json(200, {"items": items, "log_id": cur.lastrowid})
 
     def ai_build_assembly(self, c, me):
         """One schedule entry (picture + its text) and the items the estimator

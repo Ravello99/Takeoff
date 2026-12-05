@@ -349,6 +349,13 @@ class ServerTest(unittest.TestCase):
             s, out, _ = admin.req("POST", "/api/ai/build-assembly", {"entry_text": "W2 92mm stud ...", "items": [{"text": "1 layer 5/8 Type X each side"}, {"text": "MR board in washrooms", "conditional": True}]})
             self.assertEqual((s, out["wall"]["tag"], len(out["wall"]["variables"])), (200, "W2", 1))
             self.assertIn("CONDITIONAL (list each under variables, not in the base assembly):\n1. MR board in washrooms", seen["body"]["messages"][0]["content"])
+            # specifications: product requirements from spec text, our scope included
+            seen["reply"] = '{"items": [{"category": "gypsum_board", "manufacturers": ["CGC"], "basis_of_design": "CGC Sheetrock Firecode X", "substitutions": false, "section": "09 29 00"}, "junk"]}'
+            s, out, _ = admin.req("POST", "/api/ai/read-specs", {"pages": [{"label": "SPEC p.12", "text": "SECTION 09 29 00 ... Basis-of-Design: CGC Sheetrock Firecode X"}]})
+            self.assertEqual((s, len(out["items"]), out["items"][0]["basis_of_design"]), (200, 1, "CGC Sheetrock Firecode X"))
+            self.assertIn("OUR COMPANY'S SCOPE OF WORK", seen["body"]["messages"][0]["content"])
+            self.assertIn("=== PAGE: SPEC p.12 ===", seen["body"]["messages"][0]["content"])
+            self.assertEqual(admin.req("POST", "/api/ai/read-specs", {"pages": []})[0], 400)
             self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
             seen.pop("reply")
             # the project chat: reply + validated proposals (unknown types and empty updates dropped)
@@ -370,7 +377,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, bad["walls"]), (200, []))
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
-            self.assertEqual((log["total"], log["reviewed"]), (4, 1))  # (before the text read below; incl. build-assembly and chat)
+            self.assertEqual((log["total"], log["reviewed"]), (5, 1))  # (before the text read below; incl. build-assembly, read-specs and chat)
             # the schedule as text (found in the project's drawings): sent as plain text
             seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1\n· 16mm GYPSUM WALL BOARD", "source": "A002 p3"})

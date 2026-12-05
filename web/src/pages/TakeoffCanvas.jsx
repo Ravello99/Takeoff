@@ -278,6 +278,7 @@ import { findScheduleOnPage } from "../lib/scheduleFinder";
 import { api as vanguardApi, onTransfer } from "../lib/vanguardApi.js";
 import ProposalPage from "../components/vanguard/ProposalPage.jsx";
 import { scoreWalls, scoreAreas, piecesOf, totalScore } from "../lib/finderScore.js";
+import { specPageScore, sectionOf, brandsIn, verifyItems, applySpecs } from "../lib/specScan.js";
 import ScheduleReader from "../components/vanguard/ScheduleReader.jsx";
 import DrawingProgress from "../components/vanguard/DrawingProgress.jsx";
 
@@ -5682,6 +5683,12 @@ export default function TakeoffCanvas() {
       return { ...inst, id: c.id, created_at: c.created_at, color: c.color, fill: c.fill, hatch: c.hatch, updated_at: nowIso(), ...(inst.source_ref || c.source_ref ? { source_ref: inst.source_ref || c.source_ref } : {}) };
     }));
     if (fresh.length) addScheduleAssemblies(fresh);
+    // the specified brands (when the specifications were scanned) go straight onto the new materials
+    if (specs?.items?.length) setConditions((cs) => {
+      const { patches } = applySpecs(cs, specs.items);
+      const byId = new Map(patches.map((p) => [p.condId, p.materials]));
+      return byId.size ? cs.map((c) => (byId.has(c.id) ? { ...c, materials: byId.get(c.id) } : c)) : cs;
+    });
     setSchedTeach(null);
     setCommitMsg(`${fresh.length ? `Added ${fresh.length}` : ""}${fresh.length && updates.length ? " and " : ""}${updates.length ? `updated ${updates.length}` : ""} assembl${rows.length === 1 ? "y" : "ies"} from the schedule. Conditional items are under Assemblies → each assembly's Conditions.`);
   }
@@ -6479,6 +6486,100 @@ export default function TakeoffCanvas() {
       } catch { /* a sheet that can't be read is skipped */ }
     }
     if (reason === "manual" || saved) setCommitMsg(`Saved ${saved} sheet${saved === 1 ? "" : "s"} of hand takeoffs as training data.`);
+  }
+
+  // ── specified products (lib/specScan.js) ──────────────────────────────────
+  // The specifications in the project's PDFs (a spec book, or spec sheets in
+  // the drawing set) name the board brand, the stud supplier, the tile… Pages
+  // are picked by section number and "manufacturers" wording, read by the AI
+  // (brands not on the page are dropped), saved per project, shown on
+  // Estimate details and applied to the matching material lines.
+  const [specs, setSpecs] = useState(undefined);   // undefined = not loaded, null = never scanned, else { items, pages, scanned_at }
+  const [specBusy, setSpecBusy] = useState("");
+  const specAutoRef = useRef(false);
+  useEffect(() => {
+    if (!store.projectId) return;
+    let live = true;
+    vanguardApi("GET", `/api/projects/${encodeURIComponent(store.projectId)}/specs`).then((r) => { if (live) setSpecs(r.specs || null); }, () => { if (live) setSpecs(null); });
+    return () => { live = false; };
+  }, [store.projectId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const textOfToks = (toks) => {
+    const rows = [];
+    for (const t of [...toks].sort((a, b) => a.y - b.y || a.x - b.x)) {
+      const r = rows.find((x) => Math.abs(x.y - t.y) < Math.max(2, (t.h || 8) * 0.5));
+      if (r) r.t.push(t); else rows.push({ y: t.y, t: [t] });
+    }
+    return rows.sort((a, b) => a.y - b.y).map((r) => r.t.sort((a, b) => a.x - b.x).map((t) => t.str).join(" ")).join("\n");
+  };
+  async function scanSpecs({ auto = false } = {}) {
+    if (specBusy || !store.projectId) return;
+    const say = (m) => { setSpecBusy(m); if (!auto) setCommitMsg(m); };
+    try {
+      const keys = [];
+      for (const sh of sheets) {
+        let n = 1; try { n = (await docFor(sh.name)).numPages || 1; } catch { continue; }
+        for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
+      }
+      const found = [];
+      for (let i = 0; i < keys.length; i++) {
+        if (i % 10 === 0) say(`Looking for specifications… page ${i + 1} of ${keys.length}`);
+        try {
+          const { toks } = await pageToks(keys[i]);
+          const text = textOfToks(toks);
+          const score = specPageScore(text);
+          if (score >= 4) found.push({ key: keys[i], label: labelFor({ key: keys[i] }) || keys[i], text, score });
+        } catch { /* unreadable page */ }
+      }
+      const pages = found.sort((a, b) => b.score - a.score).slice(0, 40);
+      let items = [];
+      if (pages.length && aiEnabled) {
+        // batches the AI can read in one go
+        const batches = [];
+        let cur = [], size = 0;
+        for (const pgx of pages) {
+          const t = pgx.text.slice(0, 9000);
+          if (cur.length && (size + t.length > 26000 || cur.length >= 6)) { batches.push(cur); cur = []; size = 0; }
+          cur.push({ label: pgx.label, text: t }); size += t.length;
+        }
+        if (cur.length) batches.push(cur);
+        for (let b = 0; b < batches.length; b++) {
+          say(`Reading the specifications with AI… ${b + 1} of ${batches.length}`);
+          try {
+            const r = await vanguardApi("POST", "/api/ai/read-specs", { json: { pages: batches[b] } });
+            items.push(...verifyItems(r.items, batches[b].map((x) => x.text).join("\n")));
+          } catch { /* that batch is skipped */ }
+        }
+        items = verifyItems(items, pages.map((x) => x.text).join("\n"));   // merged, de-duplicated
+      } else if (pages.length) {
+        // without the AI: the brands each spec section names
+        for (const pgx of pages) {
+          const sec = sectionOf(pgx.text), got = brandsIn(pgx.text);
+          for (const [cat, list] of Object.entries(got)) if (!sec || sec.cat === cat) items.push({ category: cat, product: "", manufacturers: list, basis_of_design: "", substitutions: "", section: sec?.code || "", source: pgx.label, quote: "" });
+        }
+        items = verifyItems(items, pages.map((x) => x.text).join("\n"));
+      }
+      const rec = { items, pages: pages.map((x) => ({ key: x.key, label: x.label })), scanned_at: Date.now(), by_ai: !!aiEnabled };
+      setSpecs(rec);
+      vanguardApi("PUT", `/api/projects/${encodeURIComponent(store.projectId)}/specs`, { json: { specs: rec } }).catch(() => {});
+      setCommitMsg(pages.length
+        ? `Specifications: ${items.length} product requirement${items.length === 1 ? "" : "s"} found on ${pages.length} page${pages.length === 1 ? "" : "s"} — see Estimate details.`
+        : "Specifications: no spec pages for our work found in this project's PDFs (add the spec book to scan it).");
+    } finally { setSpecBusy(""); }
+  }
+  // once per project, in the background, when it has never been scanned
+  useEffect(() => {
+    if (specs !== null || specAutoRef.current || !sheets.length || !store.projectId) return;
+    specAutoRef.current = true;
+    const t = setTimeout(() => { scanSpecs({ auto: true }); }, 6000);
+    return () => clearTimeout(t);
+  }, [specs, sheets.length]);   // eslint-disable-line react-hooks/exhaustive-deps
+  function applySpecsNow() {
+    const { patches, lines } = applySpecs(conditions, specs?.items || []);
+    if (!lines) { setCommitMsg("The specified products already match your materials (or none of your materials match them)."); return 0; }
+    const byId = new Map(patches.map((p) => [p.condId, p.materials]));
+    setConditions((cs) => cs.map((c) => (byId.has(c.id) ? { ...c, materials: byId.get(c.id), updated_at: nowIso() } : c)));
+    setCommitMsg(`Specified brands applied to ${lines} material line${lines === 1 ? "" : "s"}.`);
+    return lines;
   }
 
   // Tools → Beta → Score: Find walls and Ceiling grid run on each sheet traced
@@ -14915,6 +15016,8 @@ export default function TakeoffCanvas() {
           onUpdate={updateCondById}
           onSetParam={setCondParamById}
           renderSource={renderSourceThumb}
+          specs={specs} specBusy={specBusy} onScanSpecs={() => scanSpecs()} onApplySpecs={applySpecsNow}
+          onOpenSpecPage={(k) => { setProjAsmOpen(false); setProjAsmFocus(null); goToSheet(k); }}
           onShowSource={(ref) => { setProjAsmOpen(false); setProjAsmFocus(null); goToSheet(ref.key); setCommitMsg(`Opened ${ref.sheet || "the sheet"} — the schedule this assembly was read from.`); }}
           focusId={projAsmFocus}
           units={units} conditionColumns={conditionColumns}
