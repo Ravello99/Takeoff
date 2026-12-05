@@ -561,5 +561,8 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("Fire stopping", b)
         self.assertIn("Non-load-bearing steel stud framing", b)
         self.assertIn("never build them into an assembly", b)
+        ours = b.split("USUALLY NOT OURS")[0]
+        self.assertIn("box beams", ours)
+        self.assertIn("Exterior heavy-gauge steel stud", ours)
         self.assertIn("Only interior partitions", server.scope_block({"ai_scope": "Only interior partitions"}))
         self.assertNotIn("Fire stopping", server.scope_block({"ai_scope": "Only interior partitions"}))

@@ -46,9 +46,10 @@ AI_KEYS = ("ai_base_url", "ai_api_key", "ai_model")
 AI_TIMEOUT = 420          # first call after a cold start loads the model; a long schedule is ~8k tokens of answer
 # What a commercial drywall & acoustics contractor takes on — given to the AI
 # whenever it reads schedules, notes or answers in chat, so it leaves other
-# trades' items out. Editable under Team → AI settings ("ai_scope"); this is
-# the default (Division 09 21 16 / 09 22 16 / 09 29 00 / 09 51 13 work, with
-# load-bearing framing, firestopping and finishes by others).
+# trades' items out. Editable under Team → Our scope of work ("ai_scope"); this
+# is the default (Division 09 21 16 / 09 22 16 / 09 29 00 / 09 51 13 work plus
+# load-bearing and exterior heavy-gauge cold-formed steel (05 40 00), with
+# structural steel, firestopping and finishes by others).
 DEFAULT_SCOPE = """IN OUR SCOPE (build these into assemblies):
 - Non-load-bearing steel stud framing: studs, track, deflection / slip track, bridging, bracing, header and jamb framing at openings in our walls
 - Furring: hat / furring channel, Z-furring, resilient channel, column and wall furring
@@ -59,10 +60,12 @@ DEFAULT_SCOPE = """IN OUR SCOPE (build these into assemblies):
 - Acoustic and thermal batt insulation inside our walls and ceilings (mineral wool, fibreglass), acoustic sealant at our assemblies
 - Acoustical ceiling tile (ACT) and its suspended grid, drywall ceilings
 - Steel backing / strapping in our walls where shown
+- Load-bearing cold-formed steel framing (Section 05 40 00) — load-bearing stud walls, joists, box beams and built-up headers, jambs and sills
+- Exterior heavy-gauge steel stud wall assemblies (curtain / infill / backup walls, 18ga–12ga) and the exterior gypsum sheathing on them
 
 USUALLY NOT OURS (leave out of assemblies; mention under notes only if it changes the wall):
-- Load-bearing / structural cold-formed steel framing (Section 05 40 00), structural steel, Unistrut or other sub-structure supports
-- Masonry, concrete block, concrete, exterior sheathing, air / vapour barriers on exterior walls, cladding, EIFS
+- Structural (hot-rolled) steel, Unistrut or other sub-structure supports
+- Masonry, concrete block, concrete, air / vapour barriers and membranes on exterior walls, cladding, EIFS
 - Rigid board and spray foam insulation
 - Fire stopping and firestop sealants at penetrations and joints
 - Painting, primer, wall coverings, tile, cement board for tile, flooring, rubber base, millwork, wood blocking
