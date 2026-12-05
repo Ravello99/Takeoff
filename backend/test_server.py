@@ -307,6 +307,10 @@ class ServerTest(unittest.TestCase):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 seen["body"] = body
+                if seen.get("reject_effort") and "reasoning_effort" in body:
+                    b = b'{"error": "unknown field: reasoning_effort"}'
+                    self.send_response(400); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+                    return
                 reply = seen.get("reply", '```json\n[{"tag": "1A", "stud_size": "3-5/8\\"", "stud_gauge": "20ga", "stud_oc": 16, "layers_per_side": 1, "sides": 2, "height": "to deck"}]\n```')
                 self._send({"choices": [{"message": {"content": reply}}]})
         fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
@@ -393,9 +397,16 @@ class ServerTest(unittest.TestCase):
             sent = seen["body"]["messages"][0]["content"]
             self.assertIsInstance(sent, str)
             self.assertEqual(seen["body"]["chat_template_kwargs"], {"enable_thinking": False})
+            self.assertEqual(seen["body"]["reasoning_effort"], "none")   # Ollama's way of turning thinking off
             self.assertLess(seen["body"]["max_tokens"], 8128)          # sized to fit the served context window
             self.assertGreater(seen["body"]["max_tokens"], 4000)
             self.assertIn("16mm GYPSUM WALL BOARD", sent)
+            # a server that refuses reasoning_effort gets the request again without it
+            seen["reject_effort"] = True
+            s, out2, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1", "source": "A002 p3"})
+            self.assertEqual((s, out2["walls"][0]["tag"]), (200, "P1"))
+            self.assertNotIn("reasoning_effort", seen["body"])
+            seen.pop("reject_effort")
             self.assertIn("from A002 p3", sent)
             # scope notes → JSON object (fenced, with chatter) normalised
             seen["reply"] = 'Here you go:\n```json\n{"existing_walls_in_scope": "no", "reason": "Existing walls to remain, no work.", "notes": [{"mark": "4", "text": "Fur out existing wall", "action": "fur_existing", "rooms": ["EXAM 7"], "wall_type": "F1"}], "wall_types": [{"tag": "wp-1", "typical": true, "condition": "none", "stud_in": 3.625, "board_in": 0.5, "layers_per_side": 1, "sides": 2}, {"tag": "WP-2", "typical": false, "condition": "pocket_door", "condition_text": "AT POCKET DOOR LOCATIONS", "stud_in": 6, "board_in": 0.5}], "legend": [{"label": "EXISTING WALL TO REMAIN", "meaning": "existing_wall"}, {"label": "DOOR TAG", "meaning": "door_tag", "prefix": "D"}]}\n```'

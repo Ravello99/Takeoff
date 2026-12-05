@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import io
 import json
 import mimetypes
 import os
@@ -549,6 +550,16 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
         # RunPod Serverless: go through its job queue, never one long-held request
         return runpod_job(cfg, path, body, max(timeout, AI_TIMEOUT_SERVERLESS if body is not None else 300))
     url = normalize_ai_url(cfg["ai_base_url"]) + path
+    # Thinking off: llama.cpp / vLLM read chat_template_kwargs, but Ollama's
+    # /v1 ignores that and only honours the standard reasoning_effort "none" —
+    # without it a thinking model (Qwen 3.5, Gemma 4…) spends the whole answer
+    # budget thinking and comes back empty. A server that refuses the field
+    # gets the request again without it.
+    added_effort = False
+    if (body is not None and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False
+            and "reasoning_effort" not in body and "googleapis.com" not in url):
+        body = {**body, "reasoning_effort": "none"}
+        added_effort = True
     # Hosted APIs (Gemini, OpenAI, OpenRouter…) refuse llama.cpp / vLLM-only
     # fields; Gemini also always "thinks", which counts against max_tokens —
     # keep it brief and leave room for the answer itself.
@@ -564,18 +575,28 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
     stream = body is not None and path == "/chat/completions" and not body.get("stream")
     if stream:
         body = {**body, "stream": True}
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method="POST" if body is not None else "GET",
-                                 # RunPod's proxy sits behind Cloudflare, which refuses Python's default
-                                 # "Python-urllib" signature with Error 1010 — name ourselves instead.
-                                 headers={"Content-Type": "application/json", "Accept": "application/json",
-                                          "User-Agent": "VanguardTakeoff/1.0 (+https://takeoff.vanguarddrywall.ca)",
-                                          **({"Authorization": f"Bearer {cfg['ai_api_key']}"} if cfg.get("ai_api_key") else {})})
-    try:
+    def send(b):
+        data = json.dumps(b).encode() if b is not None else None
+        req = urllib.request.Request(url, data=data, method="POST" if b is not None else "GET",
+                                     # RunPod's proxy sits behind Cloudflare, which refuses Python's default
+                                     # "Python-urllib" signature with Error 1010 — name ourselves instead.
+                                     headers={"Content-Type": "application/json", "Accept": "application/json",
+                                              "User-Agent": "VanguardTakeoff/1.0 (+https://takeoff.vanguarddrywall.ca)",
+                                              **({"Authorization": f"Bearer {cfg['ai_api_key']}"} if cfg.get("ai_api_key") else {})})
         with urllib.request.urlopen(req, timeout=timeout) as res:
             if stream and "text/event-stream" in (res.headers.get("Content-Type") or ""):
                 return read_sse_chat(res)
             return json.loads(res.read() or b"{}")
+    try:
+        try:
+            return send(body)
+        except urllib.error.HTTPError as e:
+            if not (added_effort and e.code in (400, 422)):
+                raise
+            detail = e.read()[:300].decode("utf-8", "replace")
+            if "reasoning" not in detail.lower():
+                raise urllib.error.HTTPError(e.url, e.code, e.reason, e.headers, io.BytesIO(detail.encode())) from None
+            return send({k: v for k, v in body.items() if k != "reasoning_effort"})
     except urllib.error.HTTPError as e:
         detail = e.read()[:300].decode("utf-8", "replace")
         if e.code == 404 and "Jupyter" in detail:
