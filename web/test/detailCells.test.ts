@@ -63,3 +63,32 @@ test("a boxed area keeps just the types inside it", () => {
 test("no titles → nothing (the AI is asked instead)", () => {
   assert.deepEqual(detailTypes([span("FLOOR PLAN", 10, 10, 12)], [], W, H), { types: [], notes: null });
 });
+
+test("a missed frame line can't stretch a box over the detail above it", () => {
+  // the I510 case: the line between B (above) and 2 (below) isn't picked up,
+  // and B's drawing has a long line across its cell — 2's box used to start there
+  const { spans, segs } = sheet();
+  const kept: number[] = [];
+  for (let i = 0; i < segs.length; i += 4) {
+    const [x1, y1, x2, y2] = segs.slice(i, i + 4);
+    if (y1 === 200 && y2 === 200 && x1 >= 750) continue;     // drop that border
+    kept.push(x1, y1, x2, y2);
+  }
+  kept.push(750, 100, 1000, 100);                            // a long line inside B's detail
+  const { types } = detailTypes(spans, kept, W, H);
+  const two = types.find((t) => t.tag === "2")!.rect, b = types.find((t) => t.tag === "B")!.rect;
+  assert.ok(two[1] >= 182 && two[1] <= 222, `2's top ${two[1]}`);   // below B's title and scale line, not at 100
+  assert.ok(b[3] <= 222, `B's bottom ${b[3]}`);                      // and B doesn't run down into 2
+  assert.ok(two[1] >= b[3] - 1, "the two don't overlap");
+});
+
+test("no two type boxes overlap on the sheet", () => {
+  const { spans, segs } = sheet();
+  const { types } = detailTypes(spans, segs, W, H);
+  for (const a of types) for (const b of types) {
+    if (a === b) continue;
+    const ox = Math.min(a.rect[2], b.rect[2]) - Math.max(a.rect[0], b.rect[0]);
+    const oy = Math.min(a.rect[3], b.rect[3]) - Math.max(a.rect[1], b.rect[1]);
+    assert.ok(ox <= 1 || oy <= 1, `${a.tag} and ${b.tag} overlap`);
+  }
+});
