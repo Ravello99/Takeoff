@@ -500,6 +500,47 @@ function AISettings() {
   );
 }
 
+// What our company takes on: the AI gets this list whenever it reads a
+// schedule, notes or answers in chat, so other trades' items (firestopping,
+// paint, tile, load-bearing framing…) aren't built into assemblies or flagged.
+function ScopeSettings() {
+  const [d, setD] = useState(null);
+  const [text, setText] = useState("");
+  const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState("");
+  const load = useCallback(() => api("GET", "/api/settings/scope").then((r) => { setD(r); setText(r.scope); }), []);
+  useEffect(() => { load(); }, [load]);
+  const save = useSubmit(async () => {
+    setMsg("");
+    const r = await api("PUT", "/api/settings/scope", { json: { scope: text } });
+    await load();
+    setMsg(r.custom ? "Saved. The AI uses your list from the next schedule it reads." : "Back to the standard list.");
+  });
+  if (!d) return null;
+  return (
+    <section className="vp-panel">
+      <div className="vp-panel-head">
+        <h2>Our scope of work</h2>
+        <span className={d.custom ? "vp-pill vp-pill-ok" : "vp-pill"}>{d.custom ? "Your own list" : "Standard drywall & acoustics list"}</span>
+        <button className="vp-btn vp-ghost" onClick={() => setOpen((v) => !v)}>{open ? "Hide" : "Edit"}</button>
+      </div>
+      {open && (
+        <form className="vp-form" onSubmit={save.submit}>
+          <p className="vp-muted vp-small">The AI is given this list every time it reads a wall or ceiling schedule, drawing notes, or answers in Ask AI. Anything under “not ours” is treated as another trade's work: it isn't built into assemblies, made a conditional item, or flagged. Edit it to match exactly what you take on — e.g. move cement board or door frame installation into your scope if you do them.</p>
+          <label className="vp-field"><span>In scope / not ours</span>
+            <textarea rows={22} value={text} onChange={(e) => setText(e.target.value)} style={{ fontFamily: "inherit", fontSize: 13.5, lineHeight: 1.5 }} /></label>
+          {save.error && <p className="vp-error">{save.error}</p>}
+          {msg && <p className="vp-ok">{msg}</p>}
+          <div className="vp-row">
+            <button type="button" className="vp-btn vp-ghost" onClick={() => setText(d.default)} disabled={text === d.default}>Reset to the standard list</button>
+            <button className="vp-btn vp-primary" disabled={save.busy || text === d.scope}>Save</button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 // A team member's position (shown under their name on proposals): a common
 // title from the list, or typed.
 export const POSITIONS = ["Jr. Estimator", "Estimator", "Sr. Estimator", "Chief Estimator", "Project Manager", "Project Coordinator", "Site Supervisor", "Operations Manager", "General Manager", "Owner"];
@@ -793,6 +834,7 @@ function TeamPage({ user, emailEnabled, onEmailChanged }) {
       <CompanySettings />
       <EmailSettings onChanged={onEmailChanged} />
       <AISettings />
+      <ScopeSettings />
       <FbmSettings />
       {user?.role === "admin" && <WallCheckerPanel />}
     </main>

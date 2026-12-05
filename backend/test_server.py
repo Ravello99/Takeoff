@@ -553,3 +553,13 @@ def _test_training_sheet_saved_and_counted(self):
 
 
 ServerTest.test_training_sheet_saved_and_counted = _test_training_sheet_saved_and_counted
+
+
+class ScopeTest(unittest.TestCase):
+    def test_default_and_custom_scope(self):
+        b = server.scope_block({})
+        self.assertIn("Fire stopping", b)
+        self.assertIn("Non-load-bearing steel stud framing", b)
+        self.assertIn("never build them into an assembly", b)
+        self.assertIn("Only interior partitions", server.scope_block({"ai_scope": "Only interior partitions"}))
+        self.assertNotIn("Fire stopping", server.scope_block({"ai_scope": "Only interior partitions"}))

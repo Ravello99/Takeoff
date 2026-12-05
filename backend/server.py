@@ -44,6 +44,43 @@ SESSION_DAYS = 30
 RESET_HOURS = 1
 AI_KEYS = ("ai_base_url", "ai_api_key", "ai_model")
 AI_TIMEOUT = 420          # first call after a cold start loads the model; a long schedule is ~8k tokens of answer
+# What a commercial drywall & acoustics contractor takes on — given to the AI
+# whenever it reads schedules, notes or answers in chat, so it leaves other
+# trades' items out. Editable under Team → AI settings ("ai_scope"); this is
+# the default (Division 09 21 16 / 09 22 16 / 09 29 00 / 09 51 13 work, with
+# load-bearing framing, firestopping and finishes by others).
+DEFAULT_SCOPE = """IN OUR SCOPE (build these into assemblies):
+- Non-load-bearing steel stud framing: studs, track, deflection / slip track, bridging, bracing, header and jamb framing at openings in our walls
+- Furring: hat / furring channel, Z-furring, resilient channel, column and wall furring
+- Shaft wall and stair wall assemblies (C-H / C-T studs, J-track, shaftliner panel)
+- Ceiling and bulkhead framing: carrying channel, furring channel, drywall suspension grid, bulkheads and soffits
+- Gypsum board of every type: regular, Type X / Type C, moisture / mould resistant, abuse / impact resistant, sound-attenuating, exterior gypsum soffit board, glass-mat gypsum tile backer
+- Taping and finishing (Level 4 unless noted), corner bead, J / L trims, reveals, control joints
+- Acoustic and thermal batt insulation inside our walls and ceilings (mineral wool, fibreglass), acoustic sealant at our assemblies
+- Acoustical ceiling tile (ACT) and its suspended grid, drywall ceilings
+- Steel backing / strapping in our walls where shown
+
+USUALLY NOT OURS (leave out of assemblies; mention under notes only if it changes the wall):
+- Load-bearing / structural cold-formed steel framing (Section 05 40 00), structural steel, Unistrut or other sub-structure supports
+- Masonry, concrete block, concrete, exterior sheathing, air / vapour barriers on exterior walls, cladding, EIFS
+- Rigid board and spray foam insulation
+- Fire stopping and firestop sealants at penetrations and joints
+- Painting, primer, wall coverings, tile, cement board for tile, flooring, rubber base, millwork, wood blocking
+- Doors, frames and hardware (supply), glazing, toilet partitions and accessories, corner guards, miscellaneous metals, specialties
+- Mechanical, electrical, plumbing and sprinkler work; demolition, hoarding
+- Level 5 finish unless noted; seismic bracing; LEED requirements"""
+
+
+def scope_text(cfg: dict) -> str:
+    return (cfg.get("ai_scope") or "").strip() or DEFAULT_SCOPE
+
+
+def scope_block(cfg: dict) -> str:
+    return ("\n\nOUR COMPANY'S SCOPE OF WORK — use it to decide what belongs in an assembly. Items in the "
+            "'not ours' list are by other trades: never build them into an assembly, never list them as conditional "
+            "variables, and do not flag them as missing.\n" + scope_text(cfg))
+
+
 SCHEDULE_PROMPT = """You are reading a PARTITION (WALL TYPE) SCHEDULE or wall-type legend from a commercial construction drawing.
 List EVERY wall type shown. Return ONLY a JSON array, no prose, no markdown. Each item:
 {"tag": "wall type mark exactly as shown, e.g. 1A, W3, P-2",
@@ -1291,6 +1328,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 raise ApiError(400, f"The mail server refused it: {type(e).__name__}: {e}")
             return self.send_json(200, {"ok": True, "to": admin["email"]})
+        if p == ["settings", "scope"] and m == "GET":
+            cfg = get_settings(c)
+            return self.send_json(200, {"scope": scope_text(cfg), "custom": bool((cfg.get("ai_scope") or "").strip()), "default": DEFAULT_SCOPE})
+        if p == ["settings", "scope"] and m == "PUT":
+            self.require_admin(c)
+            v = str(self.read_json().get("scope") or "").strip()[:12000]
+            if v == DEFAULT_SCOPE.strip():
+                v = ""   # back to the standard list (and its future updates)
+            c.execute("INSERT INTO settings VALUES ('ai_scope',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (v,))
+            return self.send_json(200, {"ok": True, "custom": bool(v)})
         if p == ["settings", "ai"] and m == "GET":
             self.require_admin(c)
             cfg = get_settings(c)
@@ -1692,11 +1739,11 @@ class Handler(BaseHTTPRequestHandler):
             # budget and cut the list off. Reading a schedule needs no reasoning.
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [{"role": "user", "content": (
-                SCHEDULE_PROMPT + SCHEDULE_TEXT_NOTE + (f"\nExtra note from the estimator: {hint}" if hint else "")
+                SCHEDULE_PROMPT + scope_block(cfg) + SCHEDULE_TEXT_NOTE + (f"\nExtra note from the estimator: {hint}" if hint else "")
                 + f"\n\nSCHEDULE TEXT{f' (from {source})' if source else ''}:\n{sched_text}"
             ) if sched_text else [
                 {"type": "image_url", "image_url": {"url": img}},
-                {"type": "text", "text": SCHEDULE_PROMPT + (f"\nExtra note from the estimator: {hint}" if hint else "")}]}],
+                {"type": "text", "text": SCHEDULE_PROMPT + scope_block(cfg) + (f"\nExtra note from the estimator: {hint}" if hint else "")}]}],
         })
         ms = int((time.time() - t0) * 1000)
         text = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
@@ -1727,7 +1774,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Ask something first.")
         ctx = body.get("context") or {}
         ctx_text = json.dumps(ctx, separators=(",", ":"))[:24000]
-        system = CHAT_PROMPT + "\n\nTHIS PROJECT (JSON):\n" + ctx_text
+        system = CHAT_PROMPT + scope_block(cfg) + "\n\nTHIS PROJECT (JSON):\n" + ctx_text
         convo = [{"role": "system", "content": system}] + [{"role": m["role"], "content": str(m["content"])[:4000]} for m in msgs]
         model = ai_model(cfg)
         t0 = time.time()
@@ -1795,7 +1842,7 @@ class Handler(BaseHTTPRequestHandler):
             if not dest.exists():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(raw)
-        lines = [BUILD_ASSEMBLY_PROMPT, "", "THE WHOLE ENTRY (text layer):", entry or "(not readable — see the picture)", "", "HIGHLIGHTED ITEMS — IN SCOPE:"]
+        lines = [BUILD_ASSEMBLY_PROMPT + scope_block(cfg), "", "THE WHOLE ENTRY (text layer):", entry or "(not readable — see the picture)", "", "HIGHLIGHTED ITEMS — IN SCOPE:"]
         base_items = [it for it in items if not it.get("conditional")]
         cond_items = [it for it in items if it.get("conditional")]
         for i, it in enumerate(base_items, 1):
@@ -2033,7 +2080,7 @@ class Handler(BaseHTTPRequestHandler):
         out = ai_request(cfg, "/chat/completions", {
             "model": model, "temperature": 0, "max_tokens": budget,
             "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [{"role": "user", "content": NOTES_PROMPT + f"\n\nNOTES TEXT{f' (from {source})' if source else ''}:\n{text}"}],
+            "messages": [{"role": "user", "content": NOTES_PROMPT + scope_block(cfg) + f"\n\nNOTES TEXT{f' (from {source})' if source else ''}:\n{text}"}],
         })
         ms = int((time.time() - t0) * 1000)
         reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
