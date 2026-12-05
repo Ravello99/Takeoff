@@ -135,6 +135,19 @@ Return ONLY one JSON object, no prose:
                 "kind": "swap" (a material is replaced there) | "add" (something extra there) | "note",
                 "replaces": "the base material it replaces, e.g. 5/8\" Type X", "with": "what goes there instead / extra, e.g. 5/8\" Type X moisture resistant"}]}
 Fill only the fields for its kind (walls or ceilings). Use "" or null when not stated. Do not invent items."""
+FIND_TYPES_PROMPT = """This image is (part of) a construction drawing sheet. Find every WALL / PARTITION TYPE and every
+CEILING TYPE that is DEFINED here, in whatever form the architect drew it: rows of a schedule table, entries of a
+legend, or section details titled like "Partition Type C", "Wall Type 2", "Ceiling Type 1", "P3".
+Do NOT include details that aren't types: column furring, partition heads, wall bases, bracing, backing, window or
+door details, height tables, general notes.
+For each type give a box around ALL of it — its title / mark, the drawing and every leader note that belongs to it —
+as [x0, y0, x1, y1] in 0–1000 of this image (0,0 = top-left, 1000,1000 = bottom-right).
+Return ONLY JSON, no prose:
+{"types": [{"tag": "the mark exactly as written, e.g. C, 2, P-3", "kind": "wall" or "ceiling", "title": "the title as written", "box": [x0, y0, x1, y1]}],
+ "notes_box": [x0, y0, x1, y1] of general partition / ceiling notes that apply to all types, or null}
+If no types are defined in the image, return {"types": [], "notes_box": null}."""
+
+
 SPEC_PROMPT = """You are reading pages of a construction SPECIFICATION (spec book sections or spec notes on drawings)
 for a commercial drywall & acoustics contractor. List every PRODUCT REQUIREMENT that affects what we buy:
 a required or basis-of-design brand / product, the acceptable manufacturers, and whether substitutions are allowed.
@@ -1509,6 +1522,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, {"state": "offline", "error": str(e)[:200], "starting": False})
         if p == ["ai", "chat"] and m == "POST":
             return self.ai_chat(c, me)
+        if p == ["ai", "find-types"] and m == "POST":
+            return self.ai_find_types(c, me)
         if p == ["ai", "read-specs"] and m == "POST":
             return self.ai_read_specs(c, me)
         if p == ["ai", "build-assembly"] and m == "POST":
@@ -1857,6 +1872,51 @@ class Handler(BaseHTTPRequestHandler):
                         ("chat", me["id"], None, model, reply, json.dumps({"ask": msgs[-1]["content"][:2000], "actions": actions}), ms, time.time()))
         return self.send_json(200, {"log_id": cur.lastrowid, "ms": ms, "reply": text, "actions": actions})
 
+    def ai_find_types(self, c, me):
+        """A sheet (or boxed area) → where each wall / ceiling type is defined on it."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "The AI isn't set up yet — an admin can add it under Team → AI settings.")
+        body = self.read_json()
+        img = str(body.get("image") or "")
+        if not re.match(r"^data:image/(png|jpeg|webp);base64,", img) or len(img) > 12_000_000:
+            raise ApiError(400, "Send the sheet as a PNG or JPEG picture.")
+        text = str(body.get("text") or "")[:6000]
+        prompt = FIND_TYPES_PROMPT + (f"\n\nTEXT ON THE IMAGE (from the PDF, may be partial):\n{text}" if text else "")
+        model = ai_model(cfg)
+        t0 = time.time()
+        out = ai_request(cfg, "/chat/completions", {"model": model, "temperature": 0, "max_tokens": 2000,
+                                                    "chat_template_kwargs": {"enable_thinking": False},
+                                                    "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": img}},
+                                                                                              {"type": "text", "text": prompt}]}]})
+        raw = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(raw, list):
+            raw = "".join(part.get("text", "") for part in raw if isinstance(part, dict))
+        raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+        data = extract_json_object(raw) or {}
+
+        def box01(b):
+            try:
+                x0, y0, x1, y1 = (max(0.0, min(1000.0, float(v))) / 1000 for v in b[:4])
+            except (TypeError, ValueError, IndexError):
+                return None
+            x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1))
+            return [x0, y0, x1, y1] if (x1 - x0) > 0.01 and (y1 - y0) > 0.01 else None
+        types = []
+        for t in (data.get("types") or []) if isinstance(data, dict) else []:
+            if not isinstance(t, dict):
+                continue
+            b = box01(t.get("box") or [])
+            if not b:
+                continue
+            types.append({"tag": str(t.get("tag") or "").strip()[:20], "kind": "ceiling" if str(t.get("kind")).lower() == "ceiling" else "wall",
+                          "title": str(t.get("title") or "").strip()[:80], "box": b})
+        notes = box01(data.get("notes_box") or []) if isinstance(data, dict) and data.get("notes_box") else None
+        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                  ("find_types", me["id"], hashlib.sha256(img.encode()).hexdigest()[:16], model, raw[:20000],
+                   json.dumps({"types": types, "notes_box": notes}), int((time.time() - t0) * 1000), time.time()))
+        return self.send_json(200, {"types": types[:40], "notes_box": notes})
+
     def ai_read_specs(self, c, me):
         """Pages of the specifications (text) → the product requirements on them."""
         cfg = get_settings(c)
@@ -1912,7 +1972,11 @@ class Handler(BaseHTTPRequestHandler):
         cond_items = [it for it in items if it.get("conditional")]
         for i, it in enumerate(base_items, 1):
             lines.append(f"{i}. {str(it['text']).strip()[:400]}")
-        if not base_items:
+        if not base_items and not cond_items:
+            lines.append("(nothing highlighted — read the whole entry yourself: build the assembly from the items in our scope "
+                         "(see OUR COMPANY'S SCOPE OF WORK), leave other trades' items out, and put every item that applies only "
+                         "somewhere or sometimes under variables)")
+        elif not base_items:
             lines.append("(none boxed — use the whole entry)")
         lines += ["", "HIGHLIGHTED ITEMS — CONDITIONAL (list each under variables, not in the base assembly):"]
         for i, it in enumerate(cond_items, 1):

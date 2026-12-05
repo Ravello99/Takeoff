@@ -5603,6 +5603,10 @@ export default function TakeoffCanvas() {
       return;
     }
     if (st.tool === "split") {
+      // the AI decides where the types are, whatever the architect's layout
+      // (table, legend, or a sheet of section details); the text split is the
+      // fallback without AI, or when the AI finds nothing
+      if (aiEnabled) { const n = await schedAiFind(key, r); if (n > 0) return; }
       const parts = splitSchedule(spans, r, conditions.map((c) => c.finish_tag || ""));
       if (!parts.length) { setCommitMsg("Couldn't find type marks in that box — box each wall or ceiling type yourself instead."); return; }
       const base = Date.now().toString(36);
@@ -5638,6 +5642,49 @@ export default function TakeoffCanvas() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [!!schedTeach]);
+  // The AI reads a sheet (or a boxed area of it): it finds every wall and
+  // ceiling type defined there — schedule rows, legend entries or section
+  // details — each one is cropped at full resolution and built like a type
+  // boxed by hand, with the AI deciding scope from our scope list and putting
+  // "only somewhere" items in as conditions. General notes go along to each.
+  async function schedAiFind(key, rectPx = null) {
+    const tp = panelByKey(key);
+    if (!tp) { setCommitMsg("Open the sheet with the schedule first."); return 0; }
+    const W = tp.img.w, H = tp.img.h;
+    const region = rectPx ? [rectPx[0] / W, rectPx[1] / H, rectPx[2] / W, rectPx[3] / H] : [0, 0, 1, 1];
+    // the exact area renderSourceThumb draws (it pads by 0.004)
+    const pad = 0.004;
+    const area = [Math.max(0, Math.min(region[0], region[2]) - pad), Math.max(0, Math.min(region[1], region[3]) - pad), Math.min(1, Math.max(region[0], region[2]) + pad), Math.min(1, Math.max(region[1], region[3]) + pad)];
+    schedPatch({ busy: "AI is looking for the wall and ceiling types on this sheet…", tool: null });
+    try {
+      await ensureLettering(key, "so the AI gets the sheet's text too");
+      const spans = await ensureTextSpans(key).catch(() => []);
+      const areaPx = [area[0] * W, area[1] * H, area[2] * W, area[3] * H];
+      const image = await renderSourceThumb({ key, rect: region }, 1800);
+      const r = await vanguardApi("POST", "/api/ai/find-types", { json: { image, text: textIn(spans, areaPx).slice(0, 6000) } });
+      const toPx = (b) => [
+        (area[0] + b[0] * (area[2] - area[0])) * W, (area[1] + b[1] * (area[3] - area[1])) * H,
+        (area[0] + b[2] * (area[2] - area[0])) * W, (area[1] + b[3] * (area[3] - area[1])) * H,
+      ];
+      const types = (r.types || []).filter((t) => t.box);
+      if (!types.length) { schedPatch({ busy: "" }); setCommitMsg("The AI didn't find wall or ceiling types there — box each type yourself, or try the whole sheet."); return 0; }
+      const notes = r.notes_box ? textIn(spans, toPx(r.notes_box)).slice(0, 1500) : "";
+      const base = Date.now().toString(36);
+      setSchedTeach((st) => st && {
+        ...st, busy: "", split: true, tool: null,
+        hint: [st.hint, notes && `General partition / ceiling notes on this sheet (apply to every type): ${notes}`].filter(Boolean).join("\n"),
+        entries: [...st.entries, ...types.map((t, k) => { const rp = toPx(t.box); return { id: `e${base}${k}`, key, rect: rp, text: textIn(spans, rp) || [t.title, t.tag].filter(Boolean).join(" "), items: [], kind: t.kind, visited: true }; })],
+      });
+      setCommitMsg(`The AI found ${types.length} type${types.length === 1 ? "" : "s"} (${types.slice(0, 10).map((t) => t.tag || t.title).join(", ")}${types.length > 10 ? "…" : ""}) — building them now.`);
+      await new Promise((res) => setTimeout(res, 80));   // let the entries land before building
+      await schedBuild();
+      return types.length;
+    } catch (e) {
+      schedPatch({ busy: "" });
+      setCommitMsg(`The AI couldn't read the sheet: ${e?.message || e}`);
+      return 0;
+    }
+  }
   async function schedBuild() {
     const st = schedTeachRef.current;
     if (!st?.entries.length) return;
@@ -5649,7 +5696,7 @@ export default function TakeoffCanvas() {
       let image = null;
       try { const c = await renderCropCanvas(en.key, en.rect); image = c.cv.toDataURL("image/jpeg", 0.9); c.cv.width = c.cv.height = 0; } catch { image = null; }
       try {
-        const r = await vanguardApi("POST", "/api/ai/build-assembly", { json: { image, entry_text: en.text, items: en.items.map((i) => ({ text: i.text, conditional: i.conditional })), hint: st.hint } });
+        const r = await vanguardApi("POST", "/api/ai/build-assembly", { json: { image, entry_text: en.text, items: en.items.map((i) => ({ text: i.text, conditional: i.conditional })), hint: schedTeachRef.current?.hint || st.hint, ...(en.kind ? { kind_hint: en.kind } : {}) } });
         const w = r.wall ? normalizeWall(r.wall) : null;
         const exists = w && conditions.find((c) => (c.finish_tag || "").trim().toUpperCase() === w.tag.trim().toUpperCase());
         results[k] = { entryId: en.id, wall: w, error: r.error || "", include: !!w, update: !!exists, logId: r.log_id };
@@ -14067,7 +14114,8 @@ export default function TakeoffCanvas() {
                       {step("scope", 2, "In scope", "Box what's ours…")}
                       {step("cond", 3, "Conditional", "Box what's only somewhere…")}
                       <span style={{ opacity: 0.4 }}>|</span>
-                      <button type="button" style={btn(st.tool === "split")} onClick={() => schedPatch((x) => ({ tool: x.tool === "split" ? null : "split" }))} title="Box the whole schedule — it's split into one type per mark, then you go through each: in scope, then conditional">{st.tool === "split" ? "Drag around the whole schedule…" : "Box the whole schedule"}</button>
+                      <button type="button" style={btn(st.tool === "split")} onClick={() => schedPatch((x) => ({ tool: x.tool === "split" ? null : "split" }))} title={aiEnabled ? "Box the whole schedule (or the area of type details) — the AI finds every type in it and builds them" : "Box the whole schedule — it's split into one type per mark, then you go through each: in scope, then conditional"}>{st.tool === "split" ? "Drag around the whole schedule…" : "Box the whole schedule"}</button>
+                      {aiEnabled && <button type="button" style={btn(false)} disabled={!!st.busy} onClick={() => schedAiFind(focusPanel?.key || sheetKey)} title="The AI reads the sheet you're on: finds every wall and ceiling type defined on it — table, legend or section details — and builds them all">✨ AI: read this whole sheet</button>}
                     </div>
                     <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 4 }}>
                       {(st.tool === "scope" || st.tool === "cond") && cur

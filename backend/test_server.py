@@ -356,6 +356,14 @@ class ServerTest(unittest.TestCase):
             self.assertIn("OUR COMPANY'S SCOPE OF WORK", seen["body"]["messages"][0]["content"])
             self.assertIn("=== PAGE: SPEC p.12 ===", seen["body"]["messages"][0]["content"])
             self.assertEqual(admin.req("POST", "/api/ai/read-specs", {"pages": []})[0], 400)
+            # find the types on a sheet: boxes in 0–1000 come back as 0–1, bad ones dropped
+            seen["reply"] = '{"types": [{"tag": "C", "kind": "wall", "title": "PARTITION TYPE -C-", "box": [650, 20, 1000, 250]}, {"tag": "x", "box": [5, 5, 6, 6]}, {"tag": "y"}], "notes_box": [420, 760, 640, 990]}'
+            s, out, _ = admin.req("POST", "/api/ai/find-types", {"image": img})
+            self.assertEqual(s, 200)
+            self.assertEqual([t["tag"] for t in out["types"]], ["C"])
+            self.assertEqual(out["types"][0]["box"], [0.65, 0.02, 1.0, 0.25])
+            self.assertEqual(out["notes_box"], [0.42, 0.76, 0.64, 0.99])
+            self.assertEqual(admin.req("POST", "/api/ai/find-types", {"image": "nope"})[0], 400)
             self.assertEqual(admin.req("POST", "/api/ai/build-assembly", {"items": []})[0], 400)
             seen.pop("reply")
             # the project chat: reply + validated proposals (unknown types and empty updates dropped)
@@ -377,7 +385,7 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, bad["walls"]), (200, []))
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
-            self.assertEqual((log["total"], log["reviewed"]), (5, 1))  # (before the text read below; incl. build-assembly, read-specs and chat)
+            self.assertEqual((log["total"], log["reviewed"]), (6, 1))  # (before the text read below; incl. build-assembly, read-specs, find-types and chat)
             # the schedule as text (found in the project's drawings): sent as plain text
             seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1\n· 16mm GYPSUM WALL BOARD", "source": "A002 p3"})
