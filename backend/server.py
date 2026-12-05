@@ -549,6 +549,15 @@ def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI
         # RunPod Serverless: go through its job queue, never one long-held request
         return runpod_job(cfg, path, body, max(timeout, AI_TIMEOUT_SERVERLESS if body is not None else 300))
     url = normalize_ai_url(cfg["ai_base_url"]) + path
+    # Hosted APIs (Gemini, OpenAI, OpenRouter…) refuse llama.cpp / vLLM-only
+    # fields; Gemini also always "thinks", which counts against max_tokens —
+    # keep it brief and leave room for the answer itself.
+    if body is not None and not re.search(r"localhost|127\.0\.0\.1|runpod|vanguardai|:11434|:8000", url, re.I):
+        body = {k: v for k, v in body.items() if k != "chat_template_kwargs"}
+        if "generativelanguage.googleapis.com" in url or "aiplatform.googleapis.com" in url:
+            body.setdefault("reasoning_effort", "low")
+            if body.get("max_tokens"):
+                body["max_tokens"] = int(body["max_tokens"]) + 2048
     # Chat answers are streamed and put back together here: a server behind a
     # Cloudflare tunnel (or any proxy) drops a request that sends nothing for
     # ~100 s, and a long schedule read on a small GPU takes longer than that.
