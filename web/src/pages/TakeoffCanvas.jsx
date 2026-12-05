@@ -277,6 +277,7 @@ const NOTE_EXCLUDE = new Set(["exclude", "demo"]);
 import { findScheduleOnPage } from "../lib/scheduleFinder";
 import { api as vanguardApi, onTransfer } from "../lib/vanguardApi.js";
 import ProposalPage from "../components/vanguard/ProposalPage.jsx";
+import BulkRename from "../components/vanguard/BulkRename.jsx";
 import { scoreWalls, scoreAreas, piecesOf, totalScore } from "../lib/finderScore.js";
 import { specPageScore, sectionOf, brandsIn, verifyItems, applySpecs } from "../lib/specScan.js";
 import ScheduleReader from "../components/vanguard/ScheduleReader.jsx";
@@ -7230,6 +7231,27 @@ export default function TakeoffCanvas() {
     await page.render({ canvasContext: ctx, viewport: vp }).promise;
     return { url: cv.toDataURL("image/jpeg", 0.85), w: base.width, h: base.height };
   }
+  // Rename sheets one by one (components/vanguard/BulkRename.jsx)
+  const [bulkKeys, setBulkKeys] = useState(null);
+  async function openBulkRename() {
+    const keys = [];
+    for (const sh of sheets) {
+      let n = 1; try { n = (await docFor(sh.name)).numPages || 1; } catch { continue; }
+      for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
+    }
+    if (!keys.length) { setCommitMsg("Add plans first — there are no sheets to rename."); return; }
+    setBulkKeys(keys);
+  }
+  async function readSpotsFor(key) {
+    const tb = titleBoxRef.current || {};
+    const n = tb.number ? sheetNumberFrom(await readSheetBox(key, tb.number)) : "";
+    const t = tb.title ? cleanBoxText(await readSheetBox(key, tb.title)) : "";
+    return { number: n, title: t };
+  }
+  function saveSheetName(key, { number, title }) {
+    const info = guessSheetInfo(number, title);
+    setSheetInfo((m) => ({ ...m, [key]: { ...(m[key] || {}), ...info, number, title, why: "named by hand", manual: true, ...(m[key]?.rotation ? { rotation: m[key].rotation } : {}) } }));
+  }
   async function readSheetBox(key, box) {
     const { toks, vp } = await pageToks(key);
     // the text layer often holds only the field label ("Drawing:") while the
@@ -7295,7 +7317,8 @@ export default function TakeoffCanvas() {
         let n = 1; try { n = (await docFor(sh.name)).numPages || 1; } catch { continue; }
         for (let pg = 1; pg <= n; pg++) keys.push(pg > 1 ? `${sh.name}#${pg}` : sh.name);
       }
-      const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return force || !si || !(si.kind || si.number || si.title); });   // a rotation-only entry is not an index yet
+      // names typed by hand (Rename sheets one by one) are never overwritten
+      const todo = keys.filter((k) => { const si = sheetInfoRef.current[k]; return !si?.manual && (force || !si || !(si.kind || si.number || si.title)); });   // a rotation-only entry is not an index yet
       const tb = tbNow;
       // the sheet the boxes were drawn on, for sheets of other sizes
       let sample = null;
@@ -11754,6 +11777,7 @@ export default function TakeoffCanvas() {
             { section: "Page names" },
             { id: "title-box", label: titleBox.number || titleBox.title ? "Change where sheet numbers are read…" : "Outline the title block for page names…", onSelect: () => openTitleBox() },
             { id: "rename-sheets", label: "Rename and sort all sheets now", onSelect: () => prepareProject({ force: true }) },
+            { id: "rename-each", label: "Rename sheets one by one…", onSelect: () => openBulkRename(), title: "Every sheet in turn, zoomed into its title corner — type or fix the number and title, Enter for the next" },
           ]),
           { section: "Help" },
           { id: "guide", label: "How Vanguard Takeoff works", shortcut: "?", onSelect: () => setGuideOpen(true) },
@@ -14891,7 +14915,7 @@ export default function TakeoffCanvas() {
           cloudMode={cloudMode}
           sheets={sheets} withDoc={docCache.withDoc} withLoadedDoc={docCache.withLoadedDoc} scales={scales} detectedScales={detectedScales} scaleUnconfirmed={scaleUnconfirmed}
           shapes={shapes} labels={(() => { const m = { ...galleryLabels }; for (const [k, si] of Object.entries(sheetInfo)) { const n = sheetDisplayName(si); if (n) m[k] = n; } return m; })()}
-          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={() => prepareProject({ force: true })} onOutlineTitle={openTitleBox} titleBoxSet={!!(titleBox.number || titleBox.title)}
+          sheetInfo={sheetInfo} prepStatus={prepStatus} addingCard={<DrawingProgress importing={importing} transfers={transfers} fixed />} onPrepare={() => prepareProject({ force: true })} onOutlineTitle={openTitleBox} onRenameEach={openBulkRename} titleBoxSet={!!(titleBox.number || titleBox.title)}
           onLabel={(k, lbl) => setGalleryLabels((m) => (m[k] === lbl ? m : { ...m, [k]: lbl }))}
           onDetect={(k, det) => setDetectedScales((d) => (d[k]?.label === det.label ? d : { ...d, [k]: det }))}
           thumbCacheRef={thumbCacheRef} busyRef={statusRef}
@@ -15005,6 +15029,12 @@ export default function TakeoffCanvas() {
           </div>
         );
       })()}
+      {bulkKeys && (
+        <BulkRename keys={bulkKeys} spots={titleBox || {}} info={(k) => sheetInfo[k] || {}}
+          renderCrop={renderSourceThumb} readSpots={titleBox.number || titleBox.title ? readSpotsFor : null}
+          onSave={saveSheetName}
+          onClose={(n) => { setBulkKeys(null); if (n) setCommitMsg(`Renamed ${n} sheet${n === 1 ? "" : "s"} by hand.`); }} />
+      )}
       {proposalOpen && store.projectId && (
         <ProposalPage projectId={store.projectId} projectName={projectName} clientInfo={clientInfo}
           conditions={conditions} shapes={shapes} onClose={() => setProposalOpen(false)}

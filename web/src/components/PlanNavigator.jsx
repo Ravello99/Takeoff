@@ -69,7 +69,7 @@ export default function PlanNavigator({
   // plan-set (gallery) data
   sheets, withDoc, withLoadedDoc, scales, detectedScales, scaleUnconfirmed = {}, shapes, labels, onLabel, onDetect,
   // AI sheet index (Vanguard): kind + "matters for partitions" per sheet, the prep status, and a re-run
-  sheetInfo = {}, prepStatus = null, onPrepare, onOutlineTitle, titleBoxSet = false,
+  sheetInfo = {}, prepStatus = null, onPrepare, onOutlineTitle, titleBoxSet = false, onRenameEach = null,
   // the canvas's "adding drawings" card (reading / uploading / opening), shown over this screen
   addingCard = null,
   thumbCacheRef, busyRef, openTabs, onOpen,
@@ -816,6 +816,10 @@ export default function PlanNavigator({
       {mode === "plan" && onPrepare && (!prepStatus || prepStatus.phase === "error") && (
         <button type="button" onClick={onPrepare} title="Re-name and re-sort every sheet from the outlined title-block spots"
           style={{ ...ctrlBtn, fontSize: 12 }}>✨ Re-sort sheets</button>
+      )}
+      {mode === "plan" && onRenameEach && (
+        <button type="button" onClick={onRenameEach} title="Go through every sheet zoomed into its title corner and type or fix its number and title"
+          style={{ ...ctrlBtn, fontSize: 12 }}>✎ Rename one by one</button>
       )}
       {mode === "plan" && onOutlineTitle && (!prepStatus || prepStatus.phase === "error") && (
         <button type="button" onClick={onOutlineTitle} title="Outline where this set prints the sheet number and title, on one drawing — every sheet is then named from that spot"
