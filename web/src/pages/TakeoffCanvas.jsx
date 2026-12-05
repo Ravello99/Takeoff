@@ -5666,7 +5666,8 @@ export default function TakeoffCanvas() {
         setSchedTeach((st) => st && {
           ...st, busy: "", split: true, tool: null,
           hint: [st.hint, notes && `General partition / ceiling notes on this sheet (apply to every type): ${notes}`].filter(Boolean).join("\n"),
-          entries: [...st.entries, ...found.map((t, k) => ({ id: `e${base}${k}`, key, rect: t.rect, text: textIn(spans, t.rect) || [t.title, t.tag].filter(Boolean).join(" "), items: [], kind: t.kind, visited: true }))],
+          // a fresh read of this sheet replaces the last automatic one (never hand-boxed types)
+          entries: [...st.entries.filter((e) => !(e.auto && e.key === key)), ...found.map((t, k) => ({ id: `e${base}${k}`, key, rect: t.rect, text: textIn(spans, t.rect) || [t.title, t.tag].filter(Boolean).join(" "), items: [], kind: t.kind, visited: true, auto: true, ...(t.tag ? { tag: t.tag } : {}) }))],
         });
         setCommitMsg(`${how} ${found.length} type${found.length === 1 ? "" : "s"} (${found.slice(0, 10).map((t) => t.tag || t.title).join(", ")}${found.length > 10 ? "…" : ""}) — building them now.`);
       };
@@ -13298,7 +13299,7 @@ export default function TakeoffCanvas() {
                       return <g style={{ pointerEvents: "none" }}>
                         {st.entries.map((en, k) => en.key === p.key && <g key={en.id}>
                           <rect x={en.rect[0]} y={en.rect[1]} width={en.rect[2] - en.rect[0]} height={en.rect[3] - en.rect[1]} fill="#1f5cff" fillOpacity={k === st.active ? 0.05 : 0.02} stroke="#1f5cff" strokeWidth={(k === st.active ? 2.5 : 1.5) / z} />
-                          <text x={en.rect[0] + 3 / z} y={en.rect[1] - 4 / z} fontSize={12 / z} fontWeight={800} fill="#1f5cff">{`Wall type ${k + 1}`}</text>
+                          <text x={en.rect[0] + 3 / z} y={en.rect[1] - 4 / z} fontSize={12 / z} fontWeight={800} fill="#1f5cff">{en.tag ? `${en.kind === "ceiling" ? "Ceiling" : "Type"} ${en.tag}` : `${en.kind === "ceiling" ? "Ceiling" : "Wall"} type ${k + 1}`}</text>
                           {en.items.filter((it) => it.rect).map((it) => <rect key={it.id} x={it.rect[0]} y={it.rect[1]} width={it.rect[2] - it.rect[0]} height={it.rect[3] - it.rect[1]} fill={it.conditional ? "#f59e0b" : "#10b981"} fillOpacity={0.22} stroke={it.conditional ? "#d97706" : "#059669"} strokeWidth={1.4 / z} />)}
                         </g>)}
                         {setupBox?.sched && setupBox.key === p.key && <rect x={Math.min(setupBox.x0, setupBox.x1)} y={Math.min(setupBox.y0, setupBox.y1)} width={Math.abs(setupBox.x1 - setupBox.x0)} height={Math.abs(setupBox.y1 - setupBox.y0)} fill="none" stroke={st.tool === "item" ? "#059669" : "#1f5cff"} strokeWidth={2 / z} strokeDasharray={`${6 / z} ${4 / z}`} />}
