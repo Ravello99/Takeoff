@@ -5485,11 +5485,11 @@ export default function TakeoffCanvas() {
     setWfSel(new Set());
     setWfSaved(null);
     setCeilGrid(null);
-    // straight into the guided walk-through, as when the verification process
-    // was built: each stop is highlighted and zoomed to, the estimator picks the
-    // wall type; nothing is auto-picked and no AI runs on the walls
+    // a short setup (a wall tag, a door tag, a wall sample — all optional), then
+    // the guided walk-through: each stop highlighted and zoomed to, the estimator
+    // picks the wall type; nothing is auto-picked and no AI runs on the walls
     setWallGuide(null);
-    startWallGuide(tp, res, map, colors, { trained: !!wm.model, n: wm.model?.n || 0, decisions: wm.decisions, offline: !!wm.offline, dropped: 0, doubtful });
+    openWallSetup(tp, res, wm);
   }
   // ── Read schedule by highlighting ──────────────────────────────────────────
   // Walls AND ceilings, one guided flow per type:
@@ -5799,7 +5799,8 @@ export default function TakeoffCanvas() {
     try { saved = firm ? JSON.parse(localStorage.getItem(teachKey(firm)) || "null") : null; } catch { saved = null; }
     const layer = wallLayerOf(tp.key);
     const s = { key: tp.key, res, wm, upp, firm, area: null, tag: null, doorTag: null, doorH: 7, examples: [], pending: null, existing: null, aiBoxes: [], tool: null, aiKind: "schedule",
-      layer: layer ? { id: layer.id, name: layer.name, use: true } : null, remembered: false };
+      layer: null, remembered: false };   // (plan box, existing pen and CAD-layer-only reading were taken out: the whole sheet is read)
+    void layer;
     if (saved) {
       if (saved.doorH) s.doorH = saved.doorH;
       if (saved.doorTagStyle && saved.ppf) {
@@ -5808,7 +5809,6 @@ export default function TakeoffCanvas() {
         if (marks.length) s.doorTag = { rect: null, mode: "text", style: st, half: [st.w * ppfNow, st.h * ppfNow], marks, fromMemory: true };
       }
       s.examples = (saved.examples || []).map((ex) => ({ runId: null, ex }));
-      s.existing = saved.existing || null;
       s.remembered = true;
       if (saved.tagStyle && saved.ppf) {
         const st = saved.tagStyle, ppfNow = 1 / upp;
@@ -14202,12 +14202,8 @@ export default function TakeoffCanvas() {
                 <span><b style={{ fontSize: 15 }}>Show Find walls what matters</b> <span style={{ opacity: 0.65 }}>· all optional · {s.res.walls.length} runs found{s.firm ? ` · ${s.firm}` : ""}</span></span>
                 <button type="button" onClick={() => setWallSetup(null)} title="Close (Esc)" style={{ border: "none", background: "transparent", cursor: "pointer", color: "var(--ink)", padding: 2 }}><Icon name="close" size={14} /></button>
               </div>
-              {s.remembered && <div style={{ fontSize: 12, padding: "4px 8px", margin: "6px 0 2px", background: "#f5f3ff", border: "1px solid #c4b5fd" }}>Using what you taught for {s.firm} ({s.examples.length} example{s.examples.length === 1 ? "" : "s"}{s.tag ? ", the tag symbol" : ""}{s.existing ? ", the existing pen" : ""}). <button type="button" onClick={forgetTeaching} style={{ border: "none", background: "none", color: "var(--cobalt)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 12 }}>Start fresh</button></div>}
-              {row(1, "Box the floor plan", !!s.area, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                <button type="button" style={btn(s.tool === "area")} onClick={() => arm("area")}>{s.tool === "area" ? "Drag a box around the plan…" : s.area ? "Redraw" : "Draw the box"}</button>
-                <span style={{ opacity: 0.65, fontSize: 12 }}>Everything outside — title block, schedules, details — is ignored.</span>
-              </div>)}
-              {row(2, "Box one wall tag", !!s.tag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {s.remembered && <div style={{ fontSize: 12, padding: "4px 8px", margin: "6px 0 2px", background: "#f5f3ff", border: "1px solid #c4b5fd" }}>Using what you taught for {s.firm} ({s.examples.length} example{s.examples.length === 1 ? "" : "s"}{s.tag ? ", the tag symbol" : ""}{s.doorTag ? ", the door tag" : ""}). <button type="button" onClick={forgetTeaching} style={{ border: "none", background: "none", color: "var(--cobalt)", textDecoration: "underline", cursor: "pointer", padding: 0, fontSize: 12 }}>Start fresh</button></div>}
+              {row(1, "Box one wall tag", !!s.tag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "tag")} onClick={() => arm("tag")}>{s.tool === "tag" ? "Drag tight around one tag bubble…" : s.tag ? "Box another" : "Box a tag"}</button>
                 {s.tag?.mode === "glyph" ? <span style={{ fontSize: 12 }}><b>{s.tag.gmarks.length}</b> tags in <b>{s.tag.groups.length}</b> letterings — {s.tag.groups.filter((g) => g.label).length} named</span>
                   : s.tag?.marks?.length ? <span style={{ fontSize: 12 }}>Found <b>{s.tag.marks.length}</b> tags: {Object.entries(tagCounts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([t, n]) => `${t} ×${n}`).join(", ")}</span>
@@ -14231,7 +14227,7 @@ export default function TakeoffCanvas() {
                   {s.tag.groups.length > 40 && <div style={{ fontSize: 11.5, opacity: 0.7, marginTop: 4 }}>{s.tag.groups.length - 40} rarer letterings not shown — box the tag tighter if there are a lot of these.</div>}
                 </div>
               )}
-              {row("2b", "Box one door tag (D-01…)", !!s.doorTag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+              {row(2, "Box one door tag (D-01…)", !!s.doorTag?.marks?.length, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                 <button type="button" style={btn(s.tool === "doortag")} onClick={() => arm("doortag")}>{s.tool === "doortag" ? "Drag tight around one door tag…" : s.doorTag ? "Box another" : "Box a door tag"}</button>
                 <span style={{ fontSize: 12 }}>Door height</span>
                 <input type="number" min="5" max="12" step="0.25" value={s.doorH} onChange={(e) => setupPatch({ doorH: Math.max(0, parseFloat(e.target.value) || 7) })} style={{ width: 56, padding: "3px 5px", fontSize: 12.5 }} title="Top of the opening (the header sits here) — studs above it are pre-cut cripples" /><span style={{ fontSize: 12 }}>ft</span>
@@ -14252,18 +14248,6 @@ export default function TakeoffCanvas() {
                   </div>
                 )}
               </>)}
-              {row(4, "Click one existing wall (if any)", !!s.existing, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                <button type="button" style={btn(s.tool === "existing")} onClick={() => arm("existing")}>{s.tool === "existing" ? "Click an existing wall…" : s.existing ? "Pick again" : "Pick one"}</button>
-                {s.existing ? <><span style={{ fontSize: 12 }}>Walls in that pen are left out (grey dashed).</span><button type="button" style={{ ...btn(false), fontWeight: 400 }} onClick={() => setupPatch({ existing: null })}>Clear</button></> : <span style={{ opacity: 0.65, fontSize: 12 }}>Everything drawn in the same pen and shade is skipped.</span>}
-              </div>)}
-              {row(5, "Read the wall schedule", false, <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                <button type="button" style={btn(false)} onClick={() => startSchedTeach(s.examples.length ? `Example walls on the plan: ${s.examples.map((e) => `${e.ex.tag} measures ${e.ex.thickIn.toFixed(1)}" thick`).join("; ")}.` : "")}>Highlight wall types in the schedule</button>
-                <span style={{ opacity: 0.65, fontSize: 12 }}>Box a wall type, then the items in it that are ours — the AI builds each assembly from exactly that. Come back here after.</span>
-              </div>)}
-              {s.layer && row(6, "CAD wall layer", s.layer.use, <label style={{ display: "flex", gap: 6, alignItems: "center", cursor: "pointer" }}>
-                <input type="checkbox" checked={s.layer.use} onChange={(e) => setupPatch((x) => ({ layer: { ...x.layer, use: e.target.checked } }))} />
-                Read walls only from the drawing's <b>{s.layer.name}</b> layer <span style={{ opacity: 0.65, fontSize: 12 }}>(the architect's own wall lines — most exact)</span>
-              </label>)}
               <div style={{ display: "flex", gap: 8, marginTop: 10, justifyContent: "flex-end" }}>
                 <button type="button" style={{ ...btn(false), fontWeight: 400 }} onClick={() => finishWallSetup(true)}>Skip setup</button>
                 <button type="button" style={btn(true)} onClick={() => finishWallSetup(false)}>Start walk-through →</button>
