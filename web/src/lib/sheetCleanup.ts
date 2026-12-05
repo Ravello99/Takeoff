@@ -33,6 +33,9 @@ export interface CleanupInput {
   pxPerFt: number;
   /** where the estimator boxed the plan, if they did — it wins over the guess */
   planArea?: Rect4 | null;
+  /** the sheet's big lettering (drawing titles: "PARTITION PLAN", "POWER AND
+   *  COMMUNICATION PLAN"…), so the right plan is picked on a sheet with two */
+  titles?: { text: string; rect: Rect4 }[];
 }
 export interface CleanupResult {
   labels: Uint8Array;
@@ -114,7 +117,16 @@ function findFrame(segs: ArrayLike<number>, w: number, h: number) {
 }
 
 /** 2. Linework clusters: the biggest is the plan; the rest are details, notes, legends. */
-function clusters(segs: ArrayLike<number>, live: number[], area: Rect4, pxPerFt: number) {
+// what a drawing title says about the plan above it: the walls are on the
+// partition / floor plan, not on the power, ceiling, demolition or furniture plan
+const WALL_PLAN = /\b(PARTITION|FLOOR|CONSTRUCTION|WALL|LAYOUT|DIMENSION)\b.*\bPLAN\b|\bPLAN\b.*\b(PARTITION|WALL)/i;
+const OTHER_PLAN = /\b(POWER|ELECTRICAL|COMMUNICATIONS?|DATA|REFLECTED|CEILING|RCP|DEMOLITION|DEMO|REMOVALS?|FURNITURE|FINISH(ES)?|EGRESS|LIFE\s*SAFETY|FIRE|KEY\s*PLAN|SITE|ROOF|MECHANICAL|PLUMBING|LIGHTING|SIGNAGE|EXISTING)\b/i;
+export function planTitleScore(text: string): number {
+  if (OTHER_PLAN.test(text)) return -1;
+  return WALL_PLAN.test(text) ? 1 : 0;
+}
+
+function clusters(segs: ArrayLike<number>, live: number[], area: Rect4, pxPerFt: number, titles: { text: string; rect: Rect4 }[] = []) {
   const aw = area[2] - area[0], ah = area[3] - area[1];
   const cell = Math.max(3 * pxPerFt, Math.min(aw, ah) / 160, 6);
   const cols = Math.max(1, Math.ceil(aw / cell)), rows = Math.max(1, Math.ceil(ah / cell));
@@ -131,7 +143,7 @@ function clusters(segs: ArrayLike<number>, live: number[], area: Rect4, pxPerFt:
     const L = Math.hypot(x1 - x0, y1 - y0);
     const steps = Math.max(1, Math.ceil(L / (cell / 2)));
     for (let t = 0; t <= steps; t++) occ[cellAt(x0 + ((x1 - x0) * t) / steps, y0 + ((y1 - y0) * t) / steps)] += Math.max(1, L) / (steps + 1);
-    cellOf[k] = cellAt((x0 + x1) / 2, (y0 + y1) / 2);
+    cellOf[k] = cellAt(x0, y0);   // a sampled point, so always an occupied cell (the midpoint may not be)
   });
   // components over occupied cells, bridging one empty cell
   const comp = new Int32Array(cols * rows).fill(-1);
@@ -159,17 +171,39 @@ function clusters(segs: ArrayLike<number>, live: number[], area: Rect4, pxPerFt:
     boxes.push([area[0] + bx0 * cell, area[1] + by0 * cell, area[0] + (bx1 + 1) * cell, area[1] + (by1 + 1) * cell]);
   }
   if (!sizes.length) return { main: null as Rect4 | null, inMain: new Uint8Array(live.length).fill(1) };
-  // the plan: the cluster with the most linework, weighted toward large extent
-  let best = 0, bv = -1;
-  sizes.forEach((s, k) => { const b = boxes[k]; const v = s * Math.sqrt((b[2] - b[0]) * (b[3] - b[1])); if (v > bv) { bv = v; best = k; } });
-  const main = boxes[best];
+  // the plan: the cluster with the most linework, weighted toward large extent —
+  // but a sheet often holds two plans (partition plan + power plan, floor plan
+  // + ceiling plan). Plans of a similar size are told apart by the title under
+  // each; with no title to go on, both are kept rather than losing the real one.
+  const value = sizes.map((s, k) => { const b = boxes[k]; return s * Math.sqrt((b[2] - b[0]) * (b[3] - b[1])); });
+  const top = Math.max(...value);
+  const titleUnder = (b: Rect4) => {
+    const bh = b[3] - b[1];
+    let score = 0;
+    for (const t of titles) {
+      const cx = (t.rect[0] + t.rect[2]) / 2, cy = (t.rect[1] + t.rect[3]) / 2;
+      if (cx < b[0] || cx > b[2] || cy < b[1] + 0.5 * bh || cy > b[3] + 0.25 * bh) continue;
+      const sc = planTitleScore(t.text);
+      if (sc < 0) return -1;
+      score = Math.max(score, sc);
+    }
+    return score;
+  };
+  const plans = value.map((v, k) => ({ k, v, t: v >= 0.3 * top ? titleUnder(boxes[k]) : 0 })).filter((p) => p.v >= 0.3 * top);
+  plans.sort((a, b) => b.t - a.t || b.v - a.v);
+  const chosen = new Set<number>([plans[0].k]);
+  if (plans[0].t <= 0) for (const p of plans.slice(1)) if (p.t === 0 && p.v >= 0.5 * top) chosen.add(p.k);
+  if (plans[0].t < 0) for (const p of plans) if (p.t === 0) chosen.add(p.k);
+  const main: Rect4 = [...chosen].reduce<Rect4>((m, k) => [Math.min(m[0], boxes[k][0]), Math.min(m[1], boxes[k][1]), Math.max(m[2], boxes[k][2]), Math.max(m[3], boxes[k][3])],
+    [Infinity, Infinity, -Infinity, -Infinity]);
   const inMain = new Uint8Array(live.length);
   live.forEach((_, k) => {
     const id = comp[cellOf[k]];
-    if (id === best) { inMain[k] = 1; return; }
-    // a small cluster sitting inside the plan's box (a room label, a stair arrow) is the plan's
+    if (chosen.has(id)) { inMain[k] = 1; return; }
+    // a small cluster sitting inside a chosen plan's box (a room label, a stair arrow) is the plan's
     const b = boxes[id];
-    if (b[0] >= main[0] && b[1] >= main[1] && b[2] <= main[2] && b[3] <= main[3]) inMain[k] = 1;
+    if (!b) return;
+    for (const c of chosen) { const m = boxes[c]; if (b[0] >= m[0] && b[1] >= m[1] && b[2] <= m[2] && b[3] <= m[3]) { inMain[k] = 1; break; } }
   });
   return { main, inMain };
 }
@@ -216,7 +250,10 @@ export function cleanupSheet(inp: CleanupInput): CleanupResult {
   if (planArea) {
     for (const i of live) if (!inside(i, planArea, 2)) labels[i] = 2;
   } else if (live.length > 50) {
-    const { main, inMain } = clusters(segs, live, work, pxPerFt);
+    const { main, inMain } = clusters(segs, live, work, pxPerFt, (inp.titles || []).filter((t) => {
+      const cx = (t.rect[0] + t.rect[2]) / 2, cy = (t.rect[1] + t.rect[3]) / 2;
+      return cx >= work[0] && cx <= work[2] && cy >= work[1] && cy <= work[3];   // not the title block's
+    }));
     planArea = main;
     live.forEach((i, k) => { if (!inMain[k]) labels[i] = 2; });
   }

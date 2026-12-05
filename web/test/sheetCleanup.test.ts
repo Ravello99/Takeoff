@@ -56,3 +56,39 @@ test("a hatched wall is not a dimension, a corridor wall is not a grid line", ()
   const r = cleanupSheet({ segs: s, w: 3000, h: 2000, pxPerFt: 6 });
   assert.deepEqual(faces.map((i) => r.labels[i]), [0, 0]);
 });
+
+// I121-style sheet: the partition plan on top, the power & communication plan
+// below it (busier: the same walls plus devices) — the old pick took the busier one
+function twoPlans() {
+  const s: number[] = [];
+  const L = (x0: number, y0: number, x1: number, y1: number) => { s.push(x0, y0, x1, y1); return (s.length >> 2) - 1; };
+  const top: number[] = [], bottom: number[] = [];
+  L(40, 40, 2960, 40); L(2960, 40, 2960, 1960); L(2960, 1960, 40, 1960); L(40, 1960, 40, 40); L(2600, 40, 2600, 1960);
+  const plan = (y0: number, into: number[], devices: boolean) => {
+    for (let y = y0; y <= y0 + 600; y += 150) into.push(L(300, y - 1, 2200, y - 1), L(300, y + 1, 2200, y + 1));
+    for (let x = 300; x <= 2200; x += 190) into.push(L(x - 1, y0, x - 1, y0 + 600), L(x + 1, y0, x + 1, y0 + 600));
+    if (devices) for (let x = 320; x < 2180; x += 25) for (let y = y0 + 20; y < y0 + 590; y += 75) into.push(L(x, y, x + 6, y + 6));
+  };
+  plan(150, top, false);
+  plan(1150, bottom, true);
+  const titles = [
+    { text: "PARTITION PLAN", rect: [1500, 820, 1900, 860] as [number, number, number, number] },
+    { text: "POWER AND COMMUNICATION PLAN", rect: [1300, 1820, 1900, 1860] as [number, number, number, number] },
+    { text: "PARTITION PLAN AND POWER AND COMMUNICATION PLAN", rect: [2620, 1500, 2700, 1900] as [number, number, number, number] },   // the title block's
+  ];
+  return { segs: s, top, bottom, titles };
+}
+
+test("two plans on a sheet: the partition plan is kept, the power plan left out", () => {
+  const { segs, top, bottom, titles } = twoPlans();
+  const r = cleanupSheet({ segs, w: W, h: H, pxPerFt: PPF, titles });
+  assert.ok(top.every((i) => r.labels[i] === 0), "partition plan kept: " + top.map((i) => r.labels[i]).join(""));
+  assert.ok(bottom.every((i) => r.labels[i] === 2), "power plan left out");
+  assert.ok(r.planArea && r.planArea[1] < 200 && r.planArea[3] < 1000, "plan area is the top plan " + r.planArea);
+});
+
+test("two plans and no titles to tell them apart: both are kept", () => {
+  const { segs, top, bottom } = twoPlans();
+  const r = cleanupSheet({ segs, w: W, h: H, pxPerFt: PPF });
+  assert.ok(top.every((i) => r.labels[i] === 0) && bottom.filter((i) => r.labels[i] === 0).length > bottom.length * 0.9);
+});

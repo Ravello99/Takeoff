@@ -180,3 +180,10 @@ export function detailTypes(spans: Span[], segs: ArrayLike<number>, w: number, h
   const notes = nl ? cellAround([nl.x0, nl.y0, nl.x1, nl.y1], frame, w, h, within) : null;
   return { types, notes };
 }
+
+/** The sheet's big lettering as titles (drawing and detail titles). */
+export function sheetTitles(spans: Span[]): { text: string; rect: Rect }[] {
+  const lines = textLines(spans);
+  const med = bodyHeight(lines);
+  return lines.filter((l) => l.h >= 1.25 * med && l.text.replace(/[^A-Za-z]/g, "").length >= 4).map((l) => ({ text: l.text, rect: [l.x0, l.y0, l.x1, l.y1] as Rect }));
+}
