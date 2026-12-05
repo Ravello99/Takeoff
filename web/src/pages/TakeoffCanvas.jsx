@@ -1,3 +1,4 @@
+import { detailTypes } from "../lib/detailCells";
 import { categoryOf } from "../lib/categories.js";
 import AssemblyPicker, { TOOL_MEASURE } from "../components/vanguard/AssemblyPicker.jsx";
 import { useSimpleMode, setSimpleMode } from "../lib/simpleMode.js";
@@ -5660,6 +5661,25 @@ export default function TakeoffCanvas() {
       await ensureLettering(key, "so the AI gets the sheet's text too");
       const spans = await ensureTextSpans(key).catch(() => []);
       const areaPx = [area[0] * W, area[1] * H, area[2] * W, area[3] * H];
+      const base = Date.now().toString(36);
+      const addFound = (found, notes, how) => {
+        setSchedTeach((st) => st && {
+          ...st, busy: "", split: true, tool: null,
+          hint: [st.hint, notes && `General partition / ceiling notes on this sheet (apply to every type): ${notes}`].filter(Boolean).join("\n"),
+          entries: [...st.entries, ...found.map((t, k) => ({ id: `e${base}${k}`, key, rect: t.rect, text: textIn(spans, t.rect) || [t.title, t.tag].filter(Boolean).join(" "), items: [], kind: t.kind, visited: true }))],
+        });
+        setCommitMsg(`${how} ${found.length} type${found.length === 1 ? "" : "s"} (${found.slice(0, 10).map((t) => t.tag || t.title).join(", ")}${found.length > 10 ? "…" : ""}) — building them now.`);
+      };
+      // Detail sheets: the titles ("PARTITION TYPE -C-") and the frames around
+      // them give each type's exact box — no AI guessing where things are.
+      const geo = await sheetGeometry(key).catch(() => null);
+      const det = geo ? detailTypes(spans, geo.segs, W, H, [Math.min(areaPx[0], areaPx[2]), Math.min(areaPx[1], areaPx[3]), Math.max(areaPx[0], areaPx[2]), Math.max(areaPx[1], areaPx[3])]) : { types: [], notes: null };
+      if (det.types.length) {
+        addFound(det.types, det.notes ? textIn(spans, det.notes).slice(0, 1500) : "", "Found");
+        await new Promise((res) => setTimeout(res, 80));
+        await schedBuild();
+        return det.types.length;
+      }
       const image = await renderSourceThumb({ key, rect: region }, 1800);
       const r = await vanguardApi("POST", "/api/ai/find-types", { json: { image, text: textIn(spans, areaPx).slice(0, 6000) } });
       const toPx = (b) => [
@@ -5676,13 +5696,7 @@ export default function TakeoffCanvas() {
         return 0;
       }
       const notes = r.notes_box ? textIn(spans, toPx(r.notes_box)).slice(0, 1500) : "";
-      const base = Date.now().toString(36);
-      setSchedTeach((st) => st && {
-        ...st, busy: "", split: true, tool: null,
-        hint: [st.hint, notes && `General partition / ceiling notes on this sheet (apply to every type): ${notes}`].filter(Boolean).join("\n"),
-        entries: [...st.entries, ...types.map((t, k) => { const rp = toPx(t.box); return { id: `e${base}${k}`, key, rect: rp, text: textIn(spans, rp) || [t.title, t.tag].filter(Boolean).join(" "), items: [], kind: t.kind, visited: true }; })],
-      });
-      setCommitMsg(`The AI found ${types.length} type${types.length === 1 ? "" : "s"} (${types.slice(0, 10).map((t) => t.tag || t.title).join(", ")}${types.length > 10 ? "…" : ""}) — building them now.`);
+      addFound(types.map((t) => ({ ...t, rect: toPx(t.box) })), notes, "The AI found");
       await new Promise((res) => setTimeout(res, 80));   // let the entries land before building
       await schedBuild();
       return types.length;
