@@ -43,7 +43,8 @@ from pathlib import Path
 
 SESSION_DAYS = 30
 RESET_HOURS = 1
-AI_KEYS = ("ai_base_url", "ai_api_key", "ai_model")
+AI_KEYS = ("ai_base_url", "ai_api_key", "ai_model", "ai_thinking")
+THINK_EXTRA = 6000        # answer tokens added when the AI may think first
 AI_TIMEOUT = 420          # first call after a cold start loads the model; a long schedule is ~8k tokens of answer
 # What a commercial drywall & acoustics contractor takes on — given to the AI
 # whenever it reads schedules, notes or answers in chat, so it leaves other
@@ -536,7 +537,60 @@ def read_sse_chat(res) -> dict:
             **({"usage": usage} if usage else {})}
 
 
+def ai_thinking(cfg: dict) -> bool:
+    """Let thinking models (Qwen 3.5, Gemma 4…) reason before answering — on unless turned off."""
+    return str(cfg.get("ai_thinking", "1")).strip().lower() not in ("0", "false", "off", "no")
+
+
+def answer_of(out: dict) -> tuple[str, str | None]:
+    ch = (out.get("choices") or [{}])[0]
+    content = (ch.get("message") or {}).get("content") or ""
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return content, ch.get("finish_reason")
+
+
 def ai_request(cfg: dict, path: str, body: dict | None = None, timeout: int = AI_TIMEOUT) -> dict:
+    """Every AI job asks with thinking off (chat_template_kwargs). With the
+    thinking setting on, it's turned back on here with room added for the
+    reasoning; if the reasoning still runs out of room (no answer left) or the
+    server refuses the bigger request, the job is asked again straight."""
+    quick = body is not None and (body.get("chat_template_kwargs") or {}).get("enable_thinking") is False
+    if not (quick and ai_thinking(cfg)) or is_serverless(cfg):
+        return ai_send(cfg, path, body, timeout)
+    think = {**body, "chat_template_kwargs": {**body["chat_template_kwargs"], "enable_thinking": True}}
+    if think.get("max_tokens"):
+        think["max_tokens"] = int(think["max_tokens"]) + THINK_EXTRA
+    try:
+        out = ai_send(cfg, path, think, timeout)
+    except ApiError as e:
+        # refused (e.g. the bigger answer doesn't fit the context window) → ask straight;
+        # an unreachable server is reported as is, not waited on twice
+        if not (e.status == 400 or re.match(r"The AI server answered 4\d\d", e.message)):
+            raise
+        return ai_send(cfg, path, body, timeout)
+    content, finish = answer_of(out)
+    if content.strip() or finish != "length":
+        return out
+    return ai_send(cfg, path, body, timeout)
+
+
+def ai_send(cfg: dict, path: str, body: dict | None = None, timeout: int = AI_TIMEOUT) -> dict:
+    out = ai_send_raw(cfg, path, body, timeout)
+    # reasoning that came back inside the answer (servers without a reasoning
+    # parser) is dropped here, so every job sees just the answer
+    for ch in (out.get("choices") or []) if isinstance(out, dict) else []:
+        msg = ch.get("message") or {}
+        t = msg.get("content")
+        if isinstance(t, str) and ("<think>" in t or "</think>" in t):
+            t = re.sub(r"<think>.*?</think>", "", t, flags=re.S)
+            t = re.sub(r"^.*?</think>", "", t, flags=re.S)       # opening tag in the template
+            t = re.sub(r"<think>.*$", "", t, flags=re.S)         # cut off mid-thought
+            msg["content"] = t.strip()
+    return out
+
+
+def ai_send_raw(cfg: dict, path: str, body: dict | None = None, timeout: int = AI_TIMEOUT) -> dict:
     ind = ctx_industry()
     if ind and body and isinstance(body.get("messages"), list) and body["messages"]:
         note = (f"Context: this drawing set is a {INDUSTRY_LABELS.get(ind, ind).lower()} project "
@@ -1410,6 +1464,7 @@ class Handler(BaseHTTPRequestHandler):
             self.require_admin(c)
             cfg = get_settings(c)
             return self.send_json(200, {"ai_base_url": cfg.get("ai_base_url", ""), "ai_model": cfg.get("ai_model", ""),
+                                        "ai_thinking": ai_thinking(cfg),
                                         "has_key": bool(cfg.get("ai_api_key")), "configured": ai_ready(cfg)})
         if p == ["settings", "ai"] and m == "PUT":
             self.require_admin(c)
@@ -1418,6 +1473,8 @@ class Handler(BaseHTTPRequestHandler):
                 if k not in body:
                     continue
                 v = str(body[k] or "").strip()
+                if k == "ai_thinking":
+                    v = "1" if body[k] in (True, 1, "1", "true", "on") else "0"
                 if k == "ai_api_key" and not v:
                     continue   # blank = keep the saved key
                 if k == "ai_base_url" and v and not re.match(r"^https?://", v):

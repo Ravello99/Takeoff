@@ -312,6 +312,9 @@ class ServerTest(unittest.TestCase):
                     self.send_response(400); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
                     return
                 reply = seen.get("reply", '```json\n[{"tag": "1A", "stud_size": "3-5/8\\"", "stud_gauge": "20ga", "stud_oc": 16, "layers_per_side": 1, "sides": 2, "height": "to deck"}]\n```')
+                seen.setdefault("bodies", []).append(body)
+                if seen.get("think_runs_out") and (body.get("chat_template_kwargs") or {}).get("enable_thinking"):
+                    return self._send({"choices": [{"message": {"content": "<think>Let me look at every wall type in tur"}, "finish_reason": "length"}]})
                 self._send({"choices": [{"message": {"content": reply}}]})
         fake = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
         threading.Thread(target=fake.serve_forever, daemon=True).start()
@@ -390,6 +393,21 @@ class ServerTest(unittest.TestCase):
             self.assertIn("not with a list", bad["error"])
             s, log, _ = admin.req("GET", "/api/ai/log")
             self.assertEqual((log["total"], log["reviewed"]), (6, 1))  # (before the text read below; incl. build-assembly, read-specs, find-types and chat)
+            # thinking is on unless turned off: asked with thinking and room for it
+            self.assertTrue(admin.req("GET", "/api/settings/ai")[1]["ai_thinking"])
+            s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1", "source": "A002 p3"})
+            self.assertEqual(seen["body"]["chat_template_kwargs"], {"enable_thinking": True})
+            self.assertNotIn("reasoning_effort", seen["body"])
+            self.assertGreater(seen["body"]["max_tokens"], 10000)
+            # the thinking runs out of room (nothing left of the answer) → asked again straight
+            seen["think_runs_out"] = True; seen["bodies"] = []
+            seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
+            s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1", "source": "A002 p3"})
+            self.assertEqual((s, out["walls"][0]["tag"]), (200, "P1"))
+            self.assertEqual([b["chat_template_kwargs"]["enable_thinking"] for b in seen["bodies"]], [True, False])
+            seen.pop("think_runs_out")
+            self.assertEqual(admin.req("PUT", "/api/settings/ai", {"ai_thinking": False})[0], 200)
+            self.assertFalse(admin.req("GET", "/api/settings/ai")[1]["ai_thinking"])
             # the schedule as text (found in the project's drawings): sent as plain text
             seen["reply"] = '[{"tag": "P1", "stud_size": "92mm", "stud_oc": 16}]'
             s, out, _ = admin.req("POST", "/api/ai/read-schedule", {"text": "INTERIOR PARTITION\nP1\n· 16mm GYPSUM WALL BOARD", "source": "A002 p3"})

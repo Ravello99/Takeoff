@@ -452,7 +452,7 @@ function AISettings() {
   const [log, setLog] = useState(null);
   const load = useCallback(() => Promise.all([api("GET", "/api/settings/ai"), api("GET", "/api/ai/log")]).then(([c, l]) => {
     setCfg(c); setLog(l);
-    setF({ ai_base_url: c.ai_base_url, ai_api_key: "", ai_model: c.ai_model });
+    setF({ ai_base_url: c.ai_base_url, ai_api_key: "", ai_model: c.ai_model, ai_thinking: c.ai_thinking !== false });
     setOpen(!c.configured);
   }), []);
   useEffect(() => { load(); }, [load]);
@@ -488,6 +488,10 @@ function AISettings() {
             <Field label={cfg.has_key ? "API key (leave blank to keep)" : "API key"} type="password" value={f.ai_api_key} onChange={set("ai_api_key")} autoComplete="new-password" />
             <Field label="Model (optional — blank uses the server's model)" value={f.ai_model} onChange={set("ai_model")} placeholder="Qwen/Qwen3.5-9B" />
           </div>
+          <label className="vp-check">
+            <input type="checkbox" checked={!!f.ai_thinking} onChange={(e) => setF({ ...f, ai_thinking: e.target.checked })} />
+            {" "}Let the AI think before it answers <span className="vp-muted vp-small">— more careful, but slower (each reading can take a minute or two longer on a small GPU). If it runs out of room thinking, that job is asked again without it.</span>
+          </label>
           {(save.error || test.error) && <p className="vp-error">{save.error || test.error}</p>}
           {msg && <p className="vp-ok">{msg}</p>}
           <div className="vp-row">
