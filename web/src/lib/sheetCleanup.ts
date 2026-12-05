@@ -177,23 +177,32 @@ function clusters(segs: ArrayLike<number>, live: number[], area: Rect4, pxPerFt:
   // each; with no title to go on, both are kept rather than losing the real one.
   const value = sizes.map((s, k) => { const b = boxes[k]; return s * Math.sqrt((b[2] - b[0]) * (b[3] - b[1])); });
   const top = Math.max(...value);
-  const titleUnder = (b: Rect4) => {
-    const bh = b[3] - b[1];
-    let score = 0;
+  // each sizeable cluster belongs to the drawing title just under it (the
+  // title nearest its bottom edge, below its middle, across its width)
+  const titleOf = (b: Rect4) => {
+    const bw = b[2] - b[0], my = (b[1] + b[3]) / 2;
+    let best: { text: string } | null = null, bd = Infinity;
     for (const t of titles) {
       const cx = (t.rect[0] + t.rect[2]) / 2, cy = (t.rect[1] + t.rect[3]) / 2;
-      if (cx < b[0] || cx > b[2] || cy < b[1] + 0.5 * bh || cy > b[3] + 0.25 * bh) continue;
-      const sc = planTitleScore(t.text);
-      if (sc < 0) return -1;
-      score = Math.max(score, sc);
+      if (cx < b[0] - 0.1 * bw || cx > b[2] + 0.1 * bw || cy < my) continue;
+      const d = Math.abs(cy - b[3]);
+      if (d < bd) { bd = d; best = t; }
     }
-    return score;
+    return best ? planTitleScore(best.text) : 0;
   };
-  const plans = value.map((v, k) => ({ k, v, t: v >= 0.3 * top ? titleUnder(boxes[k]) : 0 })).filter((p) => p.v >= 0.3 * top);
-  plans.sort((a, b) => b.t - a.t || b.v - a.v);
-  const chosen = new Set<number>([plans[0].k]);
-  if (plans[0].t <= 0) for (const p of plans.slice(1)) if (p.t === 0 && p.v >= 0.5 * top) chosen.add(p.k);
-  if (plans[0].t < 0) for (const p of plans) if (p.t === 0) chosen.add(p.k);
+  const plans = value.map((v, k) => ({ k, v, t: v >= 0.05 * top ? titleOf(boxes[k]) : 0 })).filter((p) => p.v >= 0.05 * top);
+  const chosen = new Set<number>();
+  if (plans.some((p) => p.t > 0)) {
+    // the partition / floor plan, all of its pieces; the other plans are left out
+    for (const p of plans) if (p.t > 0) chosen.add(p.k);
+  } else {
+    // no title says which: the biggest plan that isn't titled as another kind,
+    // and any untitled plan of a similar size (kept rather than lost)
+    const rest = plans.filter((p) => p.t === 0).sort((a, b) => b.v - a.v);
+    const pool = rest.length ? rest : [...plans].sort((a, b) => b.v - a.v);
+    chosen.add(pool[0].k);
+    for (const p of rest.slice(1)) if (p.v >= 0.5 * pool[0].v) chosen.add(p.k);
+  }
   const main: Rect4 = [...chosen].reduce<Rect4>((m, k) => [Math.min(m[0], boxes[k][0]), Math.min(m[1], boxes[k][1]), Math.max(m[2], boxes[k][2]), Math.max(m[3], boxes[k][3])],
     [Infinity, Infinity, -Infinity, -Infinity]);
   const inMain = new Uint8Array(live.length);

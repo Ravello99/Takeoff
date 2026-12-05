@@ -1,4 +1,4 @@
-import { detailTypes, sheetTitles } from "../lib/detailCells";
+import { detailTypes, drawingTitles } from "../lib/detailCells";
 import { categoryOf } from "../lib/categories.js";
 import AssemblyPicker, { TOOL_MEASURE } from "../components/vanguard/AssemblyPicker.jsx";
 import { useSimpleMode, setSimpleMode } from "../lib/simpleMode.js";
@@ -5453,7 +5453,7 @@ export default function TakeoffCanvas() {
     setCommitMsg("Cleaning up the sheet…");
     await new Promise((r) => setTimeout(r, 20));
     let cleaned = null;
-    try { cleaned = cleanupSheet({ segs, meta: segMetaRef.current.get(tp.key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp, titles: sheetTitles(texts || []) }); } catch { cleaned = null; }
+    try { cleaned = cleanupSheet({ segs, meta: segMetaRef.current.get(tp.key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp, titles: drawingTitles(texts || []) }); } catch { cleaned = null; }
     if (cleaned) {
       const firm = firmName(texts, tp.img.w, tp.img.h);
       let keepIn = [];
@@ -6678,7 +6678,7 @@ export default function TakeoffCanvas() {
         // the same clean-up the finders use by default
         let labels = null;
         const sheetText = await ensureTextSpans(key).catch(() => []);
-        try { labels = cleanupSheet({ segs: g.segs, meta: g.meta, w: g.w, h: g.h, pxPerFt: ppf, titles: sheetTitles(sheetText) }).labels; } catch { labels = null; }
+        try { labels = cleanupSheet({ segs: g.segs, meta: g.meta, w: g.w, h: g.h, pxPerFt: ppf, titles: drawingTitles(sheetText) }).labels; } catch { labels = null; }
         const cleaned = labels ? keptInputs(labels, new Set(CLEAN_GROUPS.map((c) => c.key)), g.segs, g.meta, g.width, g.lum) : null;
         const segs = cleaned && cleaned.kept > 200 ? cleaned.segs : g.segs;
         if (wallsHand.length) {
@@ -6786,7 +6786,7 @@ export default function TakeoffCanvas() {
     if (rawSegs && rawSegs.length >= 400) {
       try {
         let labels = cleanRef.current.get(key)?.labels;
-        if (!labels || labels.length !== rawSegs.length / 4) labels = cleanupSheet({ segs: rawSegs, meta: segMetaRef.current.get(key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp, titles: sheetTitles(textSpansRef.current.get(key) || []) }).labels;
+        if (!labels || labels.length !== rawSegs.length / 4) labels = cleanupSheet({ segs: rawSegs, meta: segMetaRef.current.get(key), w: tp.img.w, h: tp.img.h, pxPerFt: 1 / upp, titles: drawingTitles(textSpansRef.current.get(key) || []) }).labels;
         const kept = keptInputs(labels, new Set(CLEAN_GROUPS.map((g) => g.key)), rawSegs);
         if (kept.kept > 200) segs = kept.segs;
       } catch { segs = rawSegs; }

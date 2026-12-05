@@ -187,3 +187,11 @@ export function sheetTitles(spans: Span[]): { text: string; rect: Rect }[] {
   const med = bodyHeight(lines);
   return lines.filter((l) => l.h >= 1.25 * med && l.text.replace(/[^A-Za-z]/g, "").length >= 4).map((l) => ({ text: l.text, rect: [l.x0, l.y0, l.x1, l.y1] as Rect }));
 }
+
+/** Drawing titles ("PARTITION PLAN", "POWER AND COMMUNICATION PLAN"): the
+ *  sheet's biggest lettering, well above the notes and their headings. */
+export function drawingTitles(spans: Span[]): { text: string; rect: Rect }[] {
+  const lines = textLines(spans);
+  const med = bodyHeight(lines);
+  return lines.filter((l) => l.h >= 1.8 * med && l.text.replace(/[^A-Za-z]/g, "").length >= 4).map((l) => ({ text: l.text, rect: [l.x0, l.y0, l.x1, l.y1] as Rect }));
+}
