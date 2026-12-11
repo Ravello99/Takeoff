@@ -17,6 +17,7 @@ import { FORMULA_VARS, evalFormula, guessFormula } from "../../lib/formula.js";
 import { lineIsPriced } from "../../lib/catalogMatch.js";
 import { api } from "../../lib/vanguardApi.js";
 import { categoryOf } from "../../lib/categories.js";
+import { PRICE_GROUPS, priceGroup } from "../../lib/priceGroups.js";
 import "../../styles/assemblyBuilder.css";
 
 const money = (v) => (Number(v) || 0).toLocaleString(undefined, { style: "currency", currency: "CAD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -27,6 +28,7 @@ const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring|bulk
 const isCeiling = (c) => !isWall(c) && (c.measure === "area" || /ceiling/i.test(c.category || ""));
 const kindOf = (c) => (isWall(c) ? "wall" : isCeiling(c) ? "ceiling" : c.measure === "count" ? "count" : c.measure === "line" ? "linear" : "area");
 const LABOR_UNITS = [["SF", "per SF"], ["LF", "per LF"], ["EA", "each"]];
+
 const numIn = (v) => (v === "" || v == null ? null : Math.max(0, parseFloat(v) || 0));
 
 export default function AssemblyBuilder({ conditions, shapes, usedCondIds, library = [], onUpdate, onMeasure, onClose, onOpenDetails, aiEnabled = false, focusId = null }) {
@@ -80,10 +82,19 @@ export default function AssemblyBuilder({ conditions, shapes, usedCondIds, libra
   const laborCost = (t?.materials || []).reduce((n, m) => n + (m.labor_cost || 0), 0);
   const per = t ? (isWall(cond) || isCeiling(cond) ? { v: t.total_sf, u: "SF" } : t.lf ? { v: t.lf, u: "LF" } : { v: t.ea, u: "EA" }) : null;
 
-  const libList = useMemo(() => {
+  const [libOpen, setLibOpen] = useState(() => new Set());   // price-list groups opened
+  const libGroups = useMemo(() => {
     const s = libQ.trim().toLowerCase();
-    return library.filter((m) => m?.name && (!s || `${m.name} ${m.sku || ""} ${m.supplier || ""}`.toLowerCase().includes(s))).slice(0, 300);
+    const by = new Map(PRICE_GROUPS.map((g) => [g, []]));
+    for (const m of library) {
+      if (!m?.name || (s && !`${m.name} ${m.sku || ""} ${m.supplier || ""}`.toLowerCase().includes(s))) continue;
+      by.get(priceGroup(m)).push(m);
+    }
+    for (const list of by.values()) list.sort((a, b) => a.name.localeCompare(b.name));
+    return PRICE_GROUPS.map((g) => ({ g, items: by.get(g) })).filter((x) => x.items.length);
   }, [library, libQ]);
+  const searching = !!libQ.trim();
+  const toggleGroup = (g) => setLibOpen((o) => { const n = new Set(o); if (n.has(g)) n.delete(g); else n.add(g); return n; });
 
   return (
     <div className="ab-root" role="dialog" aria-label="Assemblies">
@@ -188,15 +199,26 @@ export default function AssemblyBuilder({ conditions, shapes, usedCondIds, libra
           <div className="ab-lib-head"><h4>Price list</h4><span className="ab-muted">{library.length ? "Drag into the assembly" : "Empty — import prices on the Materials page"}</span></div>
           <input className="ab-search" value={libQ} onChange={(e) => setLibQ(e.target.value)} placeholder="Search materials…" />
           <div className="ab-lib-list">
-            {libList.map((m) => (
-              <div key={m.id} className="ab-lib-item" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, m.id); e.dataTransfer.effectAllowed = "copy"; }}
-                title="Drag into the assembly (or click +)">
-                <span className="ab-grip" aria-hidden>⋮⋮</span>
-                <span className="ab-lib-name">{m.name}<small>{[m.supplier, m.sku].filter(Boolean).join(" · ")}</small></span>
-                <span className="ab-lib-price">{lineIsPriced(m) ? `${money(m.unit_cost)}/${m.unit || "ea"}` : <em className="ab-muted">no price</em>}</span>
-                {cond && <button className="ab-plus" onClick={() => addLine(cond.id, fromLibrary(m, cond))} aria-label={`Add ${m.name} to ${cond.finish_tag}`}>+</button>}
-              </div>
-            ))}
+            {searching && !libGroups.length && <p className="ab-muted ab-pad">Nothing matches.</p>}
+            {libGroups.map(({ g, items }) => {
+              const open = searching || libOpen.has(g);
+              return (
+                <div key={g} className="ab-lib-group">
+                  <button type="button" className={`ab-lib-cat${open ? " is-open" : ""}`} onClick={() => toggleGroup(g)} aria-expanded={open} disabled={searching}>
+                    <span className="ab-caret" aria-hidden>{open ? "▾" : "▸"}</span>{g}<span className="ab-count">{items.length}</span>
+                  </button>
+                  {open && items.slice(0, searching ? 80 : 400).map((m) => (
+                    <div key={m.id} className="ab-lib-item" draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, m.id); e.dataTransfer.effectAllowed = "copy"; }}
+                      title="Drag into the assembly (or click +)">
+                      <span className="ab-grip" aria-hidden>⋮⋮</span>
+                      <span className="ab-lib-name">{m.name}<small>{[m.supplier, m.sku].filter(Boolean).join(" · ")}</small></span>
+                      <span className="ab-lib-price">{lineIsPriced(m) ? `${money(m.unit_cost)}/${m.unit || "ea"}` : <em className="ab-muted">no price</em>}</span>
+                      {cond && <button className="ab-plus" onClick={() => addLine(cond.id, fromLibrary(m, cond))} aria-label={`Add ${m.name} to ${cond.finish_tag}`}>+</button>}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
           </div>
         </aside>
       </div>
