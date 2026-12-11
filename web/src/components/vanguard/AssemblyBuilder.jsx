@@ -15,6 +15,7 @@ import { conditionTotals } from "../../lib/totals.js";
 import { libFields } from "../../lib/materials.js";
 import { FORMULA_VARS, evalFormula, guessFormula } from "../../lib/formula.js";
 import { lineIsPriced } from "../../lib/catalogMatch.js";
+import { guessLaborUnit } from "../../lib/labor.js";
 import { api } from "../../lib/vanguardApi.js";
 import { categoryOf } from "../../lib/categories.js";
 import { PRICE_GROUPS, priceGroup } from "../../lib/priceGroups.js";
@@ -27,7 +28,7 @@ const DRAG_TYPE = "application/x-vanguard-material";
 const isWall = (c) => c.measure === "wall" || /wall|partition|shaft|furring|bulkhead/i.test(c.category || "");
 const isCeiling = (c) => !isWall(c) && (c.measure === "area" || /ceiling/i.test(c.category || ""));
 const kindOf = (c) => (isWall(c) ? "wall" : isCeiling(c) ? "ceiling" : c.measure === "count" ? "count" : c.measure === "line" ? "linear" : "area");
-const LABOR_UNITS = [["SF", "per SF"], ["LF", "per LF"], ["EA", "each"]];
+const LABOR_UNITS = [["", "—"], ["SF", "per SF"], ["LF", "per LF"], ["EA", "each"], ["unit", "per unit bought"]];
 
 const numIn = (v) => (v === "" || v == null ? null : Math.max(0, parseFloat(v) || 0));
 
@@ -63,7 +64,8 @@ export default function AssemblyBuilder({ conditions, shapes, usedCondIds, libra
     // a catalog entry seldom knows its coverage: start from a formula guessed from its name
     const knowsCoverage = Number(base.per) > 1 && base.basis;
     const g = knowsCoverage ? null : guessFormula(item.name, kindOf(c));
-    return { ...base, id: newId(), lib_id: item.id, ...(g ? { formula: g.formula, note: g.says, per: 1 } : {}), ...(lineIsPriced(item) ? { price_src: item.name } : {}) };
+    return { ...base, id: newId(), lib_id: item.id, ...(g ? { formula: g.formula, note: g.says, per: 1 } : {}), ...(lineIsPriced(item) ? { price_src: item.name } : {}),
+      labor_unit: base.labor_unit ?? guessLaborUnit(item) };
   };
   const onDrop = (e, condId) => {
     e.preventDefault();
@@ -76,8 +78,6 @@ export default function AssemblyBuilder({ conditions, shapes, usedCondIds, libra
   const dragOver = (condId) => (e) => { if (e.dataTransfer.types.includes(DRAG_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropOn(condId); } };
 
   const rowsById = new Map((t?.materials || []).filter((m) => m.line_id).map((m) => [m.line_id, m]));
-  const matLines = lines.filter((m) => m.kind !== "labor");
-  const laborLines = lines.filter((m) => m.kind === "labor");
   const matCost = (t?.materials || []).filter((m) => m.kind !== "labor").reduce((n, m) => n + (m.cost || 0), 0);
   const laborCost = (t?.materials || []).reduce((n, m) => n + (m.labor_cost || 0), 0);
   const per = t ? (isWall(cond) || isCeiling(cond) ? { v: t.total_sf, u: "SF" } : t.lf ? { v: t.lf, u: "LF" } : { v: t.ea, u: "EA" }) : null;
@@ -155,31 +155,16 @@ export default function AssemblyBuilder({ conditions, shapes, usedCondIds, libra
             <Inputs c={cond} vars={t?.vars} onUpdate={(patch) => onUpdate(cond.id, patch)} />
 
             <section className="ab-section">
-              <div className="ab-section-head"><h4>Materials</h4><span className="ab-muted">Drag from the price list, or <button className="ab-link" onClick={() => addLine(cond.id, { id: newId(), name: "New material", unit: "ea", per: 1, basis: "area", formula: kindOf(cond) === "count" ? "EA" : kindOf(cond) === "linear" ? "LF" : "SF" })}>add a blank line</button></span></div>
-              {!matLines.length ? <div className="ab-drop-hint">Drop materials here from the price list →</div> : (
+              <div className="ab-section-head"><h4>Materials &amp; labor</h4><span className="ab-muted">Drag from the price list, or <button className="ab-link" onClick={() => addLine(cond.id, { id: newId(), name: "New material", unit: "ea", per: 1, basis: "area", labor_unit: "", formula: kindOf(cond) === "count" ? "EA" : kindOf(cond) === "linear" ? "LF" : "SF" })}>add a blank line</button> · <button className="ab-link" onClick={() => addLine(cond.id, { id: newId(), kind: "labor", name: "Labor", labor_unit: isWall(cond) || isCeiling(cond) ? "SF" : cond.measure === "count" ? "EA" : "LF", labor_rate: 0, per: 1, basis: "area" })}>add a labor-only line</button></span></div>
+              {t?.vars && !(t.total_sf > 0) && t.lf > 0 && <div className="ab-note">{Number(cond.height_ft) > 0 ? `Measured by length: the area is ${n1(t.lf)} LF × ${n1(cond.height_ft)}' = ${n1(t.vars.SF)} SF.` : "Measured by length only — set the Height above so board, insulation and SF labor have an area (length × height)."}</div>}
+              {!lines.length ? <div className="ab-drop-hint">Drop materials here from the price list →</div> : (
                 <table className="ab-table">
-                  <thead><tr><th>Material</th><th>How it's figured</th><th className="ab-r">Qty</th><th>Unit</th><th className="ab-r">Price</th><th className="ab-r">Cost</th><th /></tr></thead>
+                  <thead><tr><th>Material</th><th>How it's figured</th><th className="ab-r">Qty</th><th>Unit</th><th className="ab-r">Price</th><th className="ab-r">Material</th><th>Labor rate</th><th className="ab-r">Labor</th><th /></tr></thead>
                   <tbody>
-                    {matLines.map((m) => {
-                      const r = rowsById.get(m.id);
-                      return (
-                        <MatRow key={m.id} m={m} r={r} vars={t?.vars} open={editing === m.id} onOpen={() => setEditing(editing === m.id ? null : m.id)}
-                          onChange={(patch) => setLine(m.id, patch)} onRemove={() => removeLine(m.id)} aiEnabled={aiEnabled} kind={kindOf(cond)} />
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </section>
-
-            <section className="ab-section">
-              <div className="ab-section-head"><h4>Labor</h4><span className="ab-muted">Your install rates — per SF, per LF or each. <button className="ab-link" onClick={() => addLine(cond.id, { id: newId(), kind: "labor", name: isWall(cond) ? "Framing & board" : isCeiling(cond) ? "Ceiling install" : "Install", labor_unit: isWall(cond) || isCeiling(cond) ? "SF" : cond.measure === "count" ? "EA" : "LF", labor_rate: 0, per: 1, basis: "area", formula: isWall(cond) || isCeiling(cond) ? "SF" : cond.measure === "count" ? "EA" : "LF" })}>+ Add labor</button></span></div>
-              {laborLines.length > 0 && (
-                <table className="ab-table">
-                  <thead><tr><th>Labor</th><th>Rate</th><th>Quantity it's on</th><th className="ab-r">Qty</th><th className="ab-r">Cost</th><th /></tr></thead>
-                  <tbody>
-                    {laborLines.map((m) => <LaborRow key={m.id} m={m} r={rowsById.get(m.id)} vars={t?.vars} open={editing === m.id} onOpen={() => setEditing(editing === m.id ? null : m.id)}
-                      onChange={(patch) => setLine(m.id, patch)} onRemove={() => removeLine(m.id)} aiEnabled={aiEnabled} kind={kindOf(cond)} />)}
+                    {lines.map((m) => (
+                      <MatRow key={m.id} m={m} r={rowsById.get(m.id)} vars={t?.vars} open={editing === m.id} onOpen={() => setEditing(editing === m.id ? null : m.id)}
+                        onChange={(patch) => setLine(m.id, patch)} onRemove={() => removeLine(m.id)} aiEnabled={aiEnabled} kind={kindOf(cond)} />
+                    ))}
                   </tbody>
                 </table>
               )}
@@ -313,46 +298,51 @@ function FormulaEditor({ m, r, vars, onChange, aiEnabled, kind, defaultFormula }
 function MatRow({ m, r, vars, open, onOpen, onChange, onRemove, aiEnabled, kind }) {
   const [price, setPrice] = useState(m.unit_cost ?? "");
   useEffect(() => { setPrice(m.unit_cost ?? ""); }, [m.unit_cost]);
+  const laborOnly = m.kind === "labor";
   const commitPrice = () => {
     const v = price === "" ? undefined : Math.round(Math.max(0, parseFloat(price) || 0) * 100) / 100;
     if (v === m.unit_cost) return;
     onChange({ unit_cost: v, price_manual: v != null ? true : undefined, price_src: v != null ? "entered by hand" : undefined });
   };
+  const lu = m.labor_unit || "";
+  const luLabel = lu === "unit" ? (m.unit || "unit") : lu;
+  const span = 9;
   return (<>
-    <tr className={open ? "is-open" : ""}>
-      <td className="ab-mat-name"><input value={m.name} onChange={(e) => onChange({ name: e.target.value })} /><small>{m.note || ""}</small></td>
-      <td><button className={`ab-fx${m.formula ? " is-own" : ""}${r?.formula_error || r?.formula_warning ? " is-warn" : ""}`} onClick={onOpen} title="See and edit the formula">
-        <code>{r?.formula || m.formula || "—"}</code>{r?.formula_error && <em>{r.formula_error}</em>}{r?.formula_warning && <em>{r.formula_warning}</em>}
-      </button></td>
-      <td className="ab-r ab-num"><b>{r ? r.qty.toLocaleString() : "—"}</b></td>
-      <td><input className="ab-unit" value={m.unit || ""} onChange={(e) => onChange({ unit: e.target.value })} /></td>
-      <td className="ab-r"><span className="ab-price">$<input type="number" min="0" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} onBlur={commitPrice} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder="0.00" /></span>
-        {m.price_manual ? <small className="ab-muted">by hand</small> : m.lib_id && m.unit_cost != null ? <small className="ab-muted">price list</small> : null}</td>
-      <td className="ab-r ab-num">{r?.cost != null ? money(r.cost) : <span className="ab-muted">—</span>}</td>
+    <tr className={`${open ? "is-open" : ""}${laborOnly ? " ab-labor-only" : ""}`}>
+      <td className="ab-mat-name"><input value={m.name} onChange={(e) => onChange({ name: e.target.value })} /><small>{laborOnly ? "labor only — nothing to buy" : m.note || ""}</small></td>
+      <td>{laborOnly ? (
+        <button className={`ab-fx${r?.formula_error ? " is-warn" : ""}`} onClick={onOpen} title="Which quantity the rate is on"><code>{m.formula || (lu === "EA" ? "EA" : lu === "LF" ? "LF" : "SF")}</code></button>
+      ) : (
+        <button className={`ab-fx${m.formula ? " is-own" : ""}${r?.formula_error || r?.formula_warning ? " is-warn" : ""}`} onClick={onOpen} title="See and edit the formula">
+          <code>{r?.formula || m.formula || "—"}</code>{r?.formula_error && <em>{r.formula_error}</em>}{r?.formula_warning && <em>{r.formula_warning}</em>}
+        </button>
+      )}</td>
+      <td className="ab-r ab-num">{laborOnly ? <span className="ab-muted">—</span> : <b>{r ? r.qty.toLocaleString() : "—"}</b>}</td>
+      <td>{laborOnly ? null : <input className="ab-unit" value={m.unit || ""} onChange={(e) => onChange({ unit: e.target.value })} />}</td>
+      <td className="ab-r">{laborOnly ? null : <>
+        <span className="ab-price">$<input type="number" min="0" step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} onBlur={commitPrice} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} placeholder="0.00" /></span>
+        {m.price_manual ? <small className="ab-muted">by hand</small> : m.lib_id && m.unit_cost != null ? <small className="ab-muted">price list</small> : null}
+      </>}</td>
+      <td className="ab-r ab-num">{laborOnly ? null : r?.cost != null ? money(r.cost) : <span className="ab-muted">—</span>}</td>
+      <td className="ab-nowrap">
+        <span className="ab-price">$<input type="number" min="0" step="0.01" value={m.labor_rate ?? ""} placeholder="0.00"
+          onChange={(e) => onChange({ labor_rate: numIn(e.target.value) ?? undefined, ...(!lu && e.target.value ? { labor_unit: guessLaborUnit(m) || "unit" } : {}) })} /></span>
+        <select value={lu} onChange={(e) => onChange({ labor_unit: e.target.value || undefined })} title="What the labor rate is per">
+          {LABOR_UNITS.filter(([k]) => !(laborOnly && (k === "" || k === "unit"))).map(([k, l]) => <option key={k} value={k}>{k === "unit" ? `per ${m.unit || "unit"} bought` : l}</option>)}
+        </select>
+      </td>
+      <td className="ab-r ab-num">{r?.labor_cost ? money(r.labor_cost) : <span className="ab-muted">—</span>}
+        {r?.labor_qty != null && lu && <small className="ab-muted">{n1(r.labor_qty)} {luLabel}</small>}</td>
       <td><button className="ab-x" onClick={onRemove} aria-label={`Remove ${m.name}`}>×</button></td>
     </tr>
-    {open && <tr className="ab-fx-tr"><td colSpan={7}>
-      <FormulaEditor m={m} r={r} vars={vars} onChange={onChange} aiEnabled={aiEnabled} kind={kind} />
-      <label className="ab-check"><input type="checkbox" checked={m.round !== false} onChange={(e) => onChange({ round: e.target.checked })} /> Round up to whole {m.unit || "units"}</label>
+    {open && <tr className="ab-fx-tr"><td colSpan={span}>
+      {laborOnly
+        ? <FormulaEditor m={{ ...m, unit: lu, round: false }} r={null} vars={vars} onChange={onChange} aiEnabled={aiEnabled} kind={kind} defaultFormula={lu === "EA" ? "EA" : lu === "LF" ? "LF" : "SF"} />
+        : <>
+          <FormulaEditor m={m} r={r} vars={vars} onChange={onChange} aiEnabled={aiEnabled} kind={kind} />
+          <label className="ab-check"><input type="checkbox" checked={m.round !== false} onChange={(e) => onChange({ round: e.target.checked })} /> Round up to whole {m.unit || "units"}</label>
+          {lu === "SF" && kind === "wall" && <label className="ab-check" style={{ marginLeft: 14 }}><input type="checkbox" checked={!!m.labor_sides} onChange={(e) => onChange({ labor_sides: e.target.checked ? 2 : undefined })} /> Labor SF counts every side boarded{m.scale === "layers" ? " and layer" : ""}</label>}
+        </>}
     </td></tr>}
-  </>);
-}
-
-function LaborRow({ m, r, vars, open, onOpen, onChange, onRemove, aiEnabled, kind }) {
-  const unit = m.labor_unit || "SF";
-  const defaultFormula = unit === "EA" ? "EA" : unit === "LF" ? "LF" : "SF";
-  return (<>
-    <tr className={open ? "is-open" : ""}>
-      <td className="ab-mat-name"><input value={m.name} onChange={(e) => onChange({ name: e.target.value })} /></td>
-      <td className="ab-nowrap"><span className="ab-price">$<input type="number" min="0" step="0.01" value={m.labor_rate ?? ""} onChange={(e) => onChange({ labor_rate: numIn(e.target.value) ?? 0 })} /></span>
-        <select value={unit} onChange={(e) => { const u = e.target.value; const was = m.formula || defaultFormula; onChange({ labor_unit: u, ...(["SF", "LF", "EA"].includes(was) ? { formula: u === "EA" ? "EA" : u === "LF" ? "LF" : "SF" } : {}) }); }}>
-          {LABOR_UNITS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select></td>
-      <td><button className={`ab-fx${r?.formula_error ? " is-warn" : ""}`} onClick={onOpen} title="Which quantity the rate is on"><code>{m.formula || defaultFormula}</code></button></td>
-      <td className="ab-r ab-num">{r?.labor_qty != null ? `${n1(r.labor_qty)} ${unit}` : "—"}</td>
-      <td className="ab-r ab-num">{money(r?.labor_cost || 0)}</td>
-      <td><button className="ab-x" onClick={onRemove} aria-label={`Remove ${m.name}`}>×</button></td>
-    </tr>
-    {open && <tr className="ab-fx-tr"><td colSpan={6}><FormulaEditor m={{ ...m, unit, round: false }} r={null} vars={vars} onChange={onChange} aiEnabled={aiEnabled} kind={kind} defaultFormula={defaultFormula} /></td></tr>}
   </>);
 }

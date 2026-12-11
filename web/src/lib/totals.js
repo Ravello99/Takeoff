@@ -116,8 +116,11 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     floor *= mult; wall *= mult; border *= mult; lf *= mult; ea *= mult; seam *= mult; perim *= mult;
     wallBoard *= mult; wallInsul *= mult; openLf *= mult;
     const total = floor + wall + border;
-    const boardTotal = walls ? floor + border + wallBoard : total;
-    const insulTotal = walls ? wallInsul : (c.insul_type ? total : 0);
+    // an assembly measured by length only (a wall drawn with the Linear tool) still
+    // has an area for its board and insulation: length × its height
+    const matArea = total > 0 ? total : (lf > 0 && Number(c.height_ft) > 0 ? lf * Number(c.height_ft) : 0);
+    const boardTotal = walls ? floor + border + wallBoard : matArea;
+    const insulTotal = walls ? wallInsul : (c.insul_type ? matArea : 0);
     // conditional variables (e.g. MR board in washrooms) move their share of a line to the alternate
     // ceilings: pencil rod or threaded rod + clip — only the picked hanger's lines count
     const hanger = c.hanger || "pencil";
@@ -136,7 +139,7 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     const ceilH = Number(c.ceiling_height_ft) > 0 ? Number(c.ceiling_height_ft) : (!isWallCond && Number(c.height_ft) > 0 ? Number(c.height_ft) : 0);
     const deckH = Number(c.deck_height_ft) > 0 ? Number(c.deck_height_ft) : 0;
     const vars = {
-      SF: total, BOARD_SF: boardTotal, INSUL_SF: insulTotal, LF: lf, TRACK_LF: lf + openLf, EA: ea, PERIM: perim,
+      SF: matArea, BOARD_SF: boardTotal, INSUL_SF: insulTotal, LF: lf, TRACK_LF: lf + openLf, EA: ea, PERIM: perim,
       H: Number(c.height_ft) || 0, DECK: deckH, CEIL: ceilH, PLENUM: Math.max(0, deckH - ceilH),
       LAYERS: Number(c.board_layers) || Number(boardLine?.layers_base) || 1,
       SIDES: Number(c.board_sides) || sidesBase(boardLine) || (isWallCond ? 2 : 1),
@@ -146,7 +149,7 @@ export function conditionTotals(conditions, shapes, ctx = null) {
       const per = Math.max(0, effectivePer(m, c));   // Vanguard: board layers / sides / stud O.C. adjust scaled lines
       const { name: mName, note: mNote } = scaledText(m, c);
       const lh = lineHeight(m);
-      const areaVal = lh === "board" ? boardTotal : lh === "insulation" ? insulTotal : total;
+      const areaVal = lh === "board" ? boardTotal : lh === "insulation" ? insulTotal : matArea;
       // track runs on over a door (top track, and the header's own) — studs don't
       const lfFor = /track|deflection/i.test(m.name || "") ? lf + openLf : lf;
       const basisVal = m.basis === "linear" ? lfFor : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : areaVal;

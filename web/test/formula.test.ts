@@ -100,3 +100,18 @@ test("labor per SF / LF / EA, with its own quantity formula", () => {
   assert.equal(by.l2.labor_cost, 2500);
   assert.equal(by.l3.labor_cost, 0);   // no counts on this assembly
 });
+
+test("an assembly measured by length gets an area of length × height for board and SF labor", () => {
+  const c: any = { id: "c", finish_tag: "W9", measure: "line", height_ft: 10, materials: [
+    { id: "b", name: "Gypsum board 5/8\" MR, 4×12", unit: "sheet", per: 48, basis: "area", unit_cost: 42, labor_unit: "SF", labor_rate: 0.5 }] };
+  const row = conditionTotals([c], [{ id: "s", condition_id: "c", measure_role: "linear", computed: { perimeter_lf: 51 } }])[0];
+  assert.equal(row.total_sf, 0);                 // the report's measured SF is unchanged
+  assert.equal(row.vars.SF, 510);
+  const b = row.materials[0];
+  assert.equal(b.qty, Math.ceil(510 / 48));
+  assert.equal(b.cost, Math.ceil(510 / 48) * 42);
+  assert.equal(b.labor_cost, 255);
+  // no height: nothing to compute an area from
+  const none = conditionTotals([{ ...c, height_ft: undefined }], [{ id: "s", condition_id: "c", measure_role: "linear", computed: { perimeter_lf: 51 } }])[0];
+  assert.equal(none.materials[0].qty, 0);
+});
