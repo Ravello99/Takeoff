@@ -24,7 +24,9 @@ export function normalizeWall(w) {
   const isCeiling = str(w?.kind).toLowerCase() === "ceiling" || ["act", "drywall_grid", "drywall_channel"].includes(ceilingType);
   return {
     kind: isCeiling ? "ceiling" : "wall",
-    ceiling_type: ["act", "drywall_grid", "drywall_channel"].includes(ceilingType) ? ceilingType : (isCeiling ? (/tile|act|lay.?in/i.test(`${w?.description}`) ? "act" : "drywall_grid") : ""),
+    // drywall ceilings are U-bar + furring channel on rods unless the schedule says grid
+    ceiling_type: ["act", "drywall_grid", "drywall_channel"].includes(ceilingType) ? ceilingType
+      : (isCeiling ? (/tile|act\b|lay.?in/i.test(`${w?.description}`) ? "act" : /suspension (grid|system)|drywall grid|\btee\b|armstrong|dgs/i.test(`${w?.description} ${w?.grid}`) ? "drywall_grid" : "drywall_channel") : ""),
     tile_size: /2\s*[x×]\s*4|24\s*[x×]\s*48|600\s*[x×]\s*1200/i.test(`${w?.tile_size} ${w?.description}`) ? "2x4" : /2\s*[x×]\s*2|24\s*[x×]\s*24|600\s*[x×]\s*600/i.test(`${w?.tile_size} ${w?.description}`) ? "2x2" : "",
     tile_product: str(w?.tile_product),
     grid: str(w?.grid),
@@ -112,6 +114,7 @@ export function ceilingToAssembly(w) {
     return m;
   });
   if (w.layers_per_side) t.board_layers = w.layers_per_side;
+  if (t.hanger && /threaded|all.?thread/i.test(`${w.description} ${w.grid} ${w.notes}`)) t.hanger = "threaded";
   if (w.variables?.length) t.variables = w.variables.map((v, i) => ({ id: `v${Date.now().toString(36)}${i}`, ...v, share_pct: 0 }));
   return t;
 }

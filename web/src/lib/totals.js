@@ -19,7 +19,8 @@
 // remain stable.
 
 import { round2 } from "./num.js";
-import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS, applyVariables } from "./assembly.js";
+import { effectivePer, scaledText, wallHeights, lineHeight, INSUL_PRODUCTS, applyVariables, sidesBase } from "./assembly.js";
+import { evalFormula, autoFormula } from "./formula.js";
 import { crippleOrder } from "./doorOpenings.ts";
 import { laborFor } from "./labor.js";
 import { REPORT_SCHEMA } from "./takeoffConstants.ts";
@@ -118,7 +119,9 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     const boardTotal = walls ? floor + border + wallBoard : total;
     const insulTotal = walls ? wallInsul : (c.insul_type ? total : 0);
     // conditional variables (e.g. MR board in washrooms) move their share of a line to the alternate
-    const lines = applyVariables((c.materials || []).filter((m) => m && m.name), c);
+    // ceilings: pencil rod or threaded rod + clip — only the picked hanger's lines count
+    const hanger = c.hanger || "pencil";
+    const lines = applyVariables((c.materials || []).filter((m) => m && m.name && (!m.hanger || m.hanger === hanger)), c);
     // insulation picked on the assembly but no insulation line in it: add the standard one
     if (c.insul_type && INSUL_PRODUCTS[c.insul_type] && !lines.some((m) => lineHeight(m) === "insulation")) {
       lines.push({ name: INSUL_PRODUCTS[c.insul_type].name, per: Number(c.insul_sf_per_bag) > 0 ? Number(c.insul_sf_per_bag) : INSUL_PRODUCTS[c.insul_type].per, basis: "area", unit: "bag", height: "insulation", note: "from the assembly's insulation setting" });
@@ -127,6 +130,18 @@ export function conditionTotals(conditions, shapes, ctx = null) {
     // to whole units (you buy whole buckets/bags). basis = this condition's measured
     // area (SF), linear (LF), count (EA), or figured seam length (LF — weld rod,
     // seam tape). Coverage comes off the product data sheet.
+    // the quantities a line's formula can use (lib/formula.js)
+    const boardLine = lines.find((m) => m.scale === "layers");
+    const isWallCond = walls > 0 || c.measure === "wall";
+    const ceilH = Number(c.ceiling_height_ft) > 0 ? Number(c.ceiling_height_ft) : (!isWallCond && Number(c.height_ft) > 0 ? Number(c.height_ft) : 0);
+    const deckH = Number(c.deck_height_ft) > 0 ? Number(c.deck_height_ft) : 0;
+    const vars = {
+      SF: total, BOARD_SF: boardTotal, INSUL_SF: insulTotal, LF: lf, TRACK_LF: lf + openLf, EA: ea, PERIM: perim,
+      H: Number(c.height_ft) || 0, DECK: deckH, CEIL: ceilH, PLENUM: Math.max(0, deckH - ceilH),
+      LAYERS: Number(c.board_layers) || Number(boardLine?.layers_base) || 1,
+      SIDES: Number(c.board_sides) || sidesBase(boardLine) || (isWallCond ? 2 : 1),
+      OC: Number(c.stud_oc_in) || 16, WASTE: waste,
+    };
     const materials = lines.map((m) => {
       const per = Math.max(0, effectivePer(m, c));   // Vanguard: board layers / sides / stud O.C. adjust scaled lines
       const { name: mName, note: mNote } = scaledText(m, c);
@@ -135,11 +150,24 @@ export function conditionTotals(conditions, shapes, ctx = null) {
       // track runs on over a door (top track, and the header's own) — studs don't
       const lfFor = /track|deflection/i.test(m.name || "") ? lf + openLf : lf;
       const basisVal = m.basis === "linear" ? lfFor : m.basis === "count" ? ea : m.basis === "seam_lf" ? seam : m.basis === "perimeter" ? perim : areaVal;
-      let qty = per > 0 ? basisVal / per : 0;
-      qty = m.round === false ? round2(qty) : Math.ceil(qty - 1e-9);
+      // a line's own formula (typed, or written by the AI from plain English) replaces the standard one
+      const custom = typeof m.formula === "string" && m.formula.trim() ? m.formula.trim() : "";
+      const fx = custom ? evalFormula(custom, vars) : null;
+      // a formula that needs the deck height when none is set orders the 1' extra only
+      const needsDeck = custom && /\b(PLENUM|DECK)\b/i.test(custom) && !(vars.DECK > 0);
+      let qty = fx ? (fx.ok ? fx.value * (Number(m.share) || 1) : 0) : per > 0 ? basisVal / per : 0;
+      qty = m.round === false ? round2(qty) : Math.ceil(qty - 1e-9) || 0;   // (|| 0: never -0)
       // Vanguard: labor priced in the line's own unit (lib/labor.js)
-      const labor = laborFor(m, { sf: areaVal, lf, ea, perim, qty, layers: c.board_layers, sides: c.board_sides });
+      let labor = laborFor(m, { sf: areaVal, lf, ea, perim, qty, layers: c.board_layers, sides: c.board_sides });
+      // a labor line's own formula is its labor quantity ("SF", "BOARD_SF × SIDES", "EA"…)
+      if (labor && m.kind === "labor" && fx?.ok) {
+        const lq = round2(fx.value * (Number(m.share) || 1));
+        labor = { ...labor, labor_qty: lq, labor_cost: round2(lq * labor.labor_rate) };
+      }
       return { name: mName, unit: m.unit || "", per, basis: m.basis || "area", round: m.round !== false, note: mNote, basis_qty: round2(basisVal), qty,
+        formula: custom || autoFormula(m, lh, sidesBase), formula_custom: !!custom, ...(fx && !fx.ok ? { formula_error: fx.error } : {}),
+        ...(needsDeck ? { formula_warning: "Set the underside of deck height — the rod length needs it" } : {}),
+        ...(m.id ? { line_id: m.id } : {}),
         ...(m.kind === "labor" ? { kind: "labor" } : {}), ...(labor || {}),
         // Vanguard: material cost from the catalog price (lib/materialCatalog.js)
         ...(m.kind !== "labor" && m.unit_cost != null && Number.isFinite(Number(m.unit_cost))
@@ -158,7 +186,7 @@ export function conditionTotals(conditions, shapes, ctx = null) {
       }
     }
     return {
-      id: c.id, finish_tag: c.finish_tag, color: c.color, fill: c.fill, hatch: c.hatch,
+      id: c.id, finish_tag: c.finish_tag, color: c.color, fill: c.fill, hatch: c.hatch, vars,
       multiplier: mult, waste_pct: waste, shape_count: cs.length,
       floor_sf: round2(floor), wall_sf: round2(wall), border_sf: round2(border),
       lf: round2(lf), ea,
@@ -578,7 +606,8 @@ export function reportJson({ projectName = "", rows = [], bySheet = [], scaleInf
     // untouched). Iterating the DEFINED columns — never raw attrs — naturally
     // drops orphaned colIds; attrValue (the shared assigned-value rule) keeps
     // corrupted and empty values out of the export.
-    conditions: rows.map((r) => ({
+    // (vars: the formula inputs — app-side only, not part of the v1 export)
+    conditions: rows.map(({ vars: _vars, ...r }) => ({
       ...r,
       columns: colDefs.flatMap((cc) => {
         const v = attrValue(attrs.get(r.id), cc.id);   // the shared assigned-value rule

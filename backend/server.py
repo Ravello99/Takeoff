@@ -128,7 +128,7 @@ Return ONLY one JSON object, no prose:
    and "smoke" for a smoke partition / smoke barrier that isn't fire-rated,
  For "fire_rating", give the rating even when it's only in the type mark or symbol (e.g. a tag "W3-1H" or a rating bubble) or implied by a UL / ULC design number — write it like "1 HR (ULC W415)".
  CEILINGS:
- "ceiling_type": "act" (lay-in acoustic tile) | "drywall_grid" (gypsum board on a drywall suspension grid) | "drywall_channel" (gypsum board on carrying + furring channel / black iron) | "other",
+ "ceiling_type": "act" (lay-in acoustic tile) | "drywall_grid" (gypsum board on a drywall suspension grid) | "drywall_channel" (gypsum board on U-bar / carrying channel + furring channel hung on rods — the usual drywall ceiling; use this unless a drywall suspension grid is named) | "other",
  "tile_size": "2x2" or "2x4" or "", "tile_product": "e.g. USG Radar #2120, or \"\"", "grid": "e.g. 15/16\" white exposed tee, or \"\"",
  "ceiling_height": "e.g. 9'-0\" or \"\"",
  BOTH:
@@ -249,6 +249,7 @@ In each tile ONE room is outlined in TEAL; judge only the ceiling inside that ou
 Answer ONLY with a JSON array, one object per tile, e.g. [{"n": 1, "ceiling": "grid", "tile": "2x2", "bulkhead": false, "height": "9'-0\"", "confidence": 0.85, "why": "2x2 grid with troffers"}]."""
 EMAIL_KEYS = ("smtp_host", "smtp_port", "smtp_user", "smtp_password", "smtp_from", "public_url")
 FBM_KEYS = ("fbm_username", "fbm_password", "fbm_list", "fbm_daily", "fbm_daily_hour")
+BC_KEYS = ("bc_username", "bc_password", "bc_auto", "bc_every")
 INVITE_DAYS = 7
 MAX_JSON = 64 * 1024 * 1024        # takeoff payload / library JSON
 MAX_PDF = 1024 * 1024 * 1024       # 1 GB per plan file
@@ -292,6 +293,12 @@ CREATE TABLE IF NOT EXISTS resets (
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS project_specs (
   project_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS bc_invites (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, trade TEXT, client TEXT, city TEXT, due TEXT, invited TEXT,
+  state TEXT NOT NULL, project_id TEXT, files INTEGER NOT NULL DEFAULT 0, note TEXT,
+  seen_at REAL NOT NULL, imported_at REAL);
+CREATE TABLE IF NOT EXISTS project_prep (
+  project_id TEXT PRIMARY KEY, state TEXT NOT NULL, source TEXT, summary TEXT, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
   project_id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at REAL NOT NULL, updated_by INTEGER);
 """
@@ -720,8 +727,10 @@ def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None, on_don
 
     def run():
         try:
+            import tempfile
+            errf = tempfile.TemporaryFile(mode="w+")   # not a pipe: Chrome's chatter could fill it and stall the reader
             proc = subprocess.Popen([fbm_node(), str(FBM_SCRIPT)], env=env, cwd=str(FBM_HOME),
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    stdout=subprocess.PIPE, stderr=errf, text=True)
             deadline = time.time() + (600 + 15 * len(queries or []))
             for line in proc.stdout:
                 try:
@@ -746,7 +755,9 @@ def fbm_start(cfg: dict, mode: str = "list", queries: list | None = None, on_don
                     proc.kill()
                     break
             proc.wait(timeout=30)
-            err = (proc.stderr.read() or "").strip()
+            errf.seek(0)
+            err = (errf.read() or "").strip()
+            errf.close()
             with FBM_LOCK:
                 if FBM_JOB.get("state") in ("running", "needs_code"):
                     FBM_JOB.update({"state": "error", "error": f"The myFBM reader stopped unexpectedly. {err[-400:]}".strip(),
@@ -797,6 +808,321 @@ def fbm_sync_templates(templates: list, by_id: dict) -> tuple[list, bool]:
             t = {**t, "materials": lines}
         out.append(t)
     return out, changed
+
+
+# ── material-line formulas (web/src/lib/formula.js) ────────────────────────
+FORMULA_VARS = ("SF", "BOARD_SF", "INSUL_SF", "LF", "TRACK_LF", "EA", "PERIM", "H", "DECK", "CEIL", "PLENUM", "LAYERS", "SIDES", "OC", "WASTE")
+FORMULA_FUNCS = ("ceil", "floor", "round", "min", "max", "abs")
+FORMULA_PROMPT = """You turn an estimator's plain-English description of how a construction material is figured into ONE formula for a commercial drywall takeoff app. The formula gives the number of units to buy (the app rounds up to whole units afterwards).
+
+Use ONLY: numbers, + - * / ( ), the functions ceil floor round min max, and these quantities (all measured on the assembly):
+  SF       measured area in square feet (walls: one face of wall, full height; ceilings: ceiling area)
+  BOARD_SF area that gets drywall (walls: one face at the drywall height)
+  INSUL_SF area that gets insulation
+  LF       length in feet (walls: length of wall; linear items: run length)
+  TRACK_LF wall length including over door openings (for track)
+  EA       count of items
+  PERIM    perimeter in feet of the measured ceiling/floor areas
+  H        wall height or ceiling height in feet
+  DECK     underside of deck/structure height in feet
+  CEIL     finished ceiling height in feet
+  PLENUM   DECK - CEIL in feet
+  LAYERS   board layers per side
+  SIDES    sides of the wall that get board
+  OC       stud or channel spacing in INCHES
+  WASTE    the assembly's waste percent (10 means 10%)
+
+How to think about it:
+- "every 2'" for a channel on a ceiling: rows at 2' spacing → SF / 2 feet of channel; divide by the stock length (from the material name, e.g. 12' pc → / 12).
+- "every 4' x 4'" (hangers, rods, anchors): one per 16 SF → ceil(SF / 16).
+- A rod or wire that runs from the deck down to the ceiling "with 1' extra": length each = PLENUM + 1; total pieces = hangers * (PLENUM + 1) / stock length.
+- "one clip per rod": the same count as the rods (ceil(SF / 16)), not pieces of rod.
+- Studs at spacing on walls: LF * 12 / OC (+10% if they say so). Track top and bottom: TRACK_LF * 2 / stock length.
+- Board sheets: BOARD_SF * LAYERS * SIDES / sheet area (4x8 = 32, 4x10 = 40, 4x12 = 48) for walls; ceilings have one side.
+- Add a percentage the estimator mentions (5% laps → * 1.05). Don't add waste they didn't mention.
+- Write spacing in feet as feet and OC (inches) as inches: OC / 12 is feet.
+
+Answer ONLY with JSON: {"formula": "...", "explanation": "one short plain sentence of what it computes"}"""
+
+
+def formula_problem(f: str) -> str:
+    """'' when the formula uses only what the app's evaluator accepts."""
+    if not f:
+        return "no formula"
+    if not re.fullmatch(r"[0-9A-Za-z_+\-*/().,\s×÷−^%]+", f):
+        return "it uses characters the app can't evaluate"
+    for name in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", f):
+        if name.upper() not in FORMULA_VARS and name.lower() not in FORMULA_FUNCS:
+            return f"'{name}' isn't one of the quantities"
+    if f.count("(") != f.count(")"):
+        return "its brackets don't match"
+    return ""
+
+
+# ── BuildingConnected bid board import ──────────────────────────────────
+# scripts/bc_sync.mjs signs in to BuildingConnected in the same headless
+# Chrome as the myFBM reader (its own profile), lists the bid board and
+# downloads invites' drawings. Every invite seen is kept in bc_invites: the
+# ones already there on the very first check are the "baseline" (imported only
+# when someone asks); every invite after that is new and is imported on its
+# own — a project with its PDFs (zips unpacked), queued for background prep.
+BC_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "bc_sync.mjs"
+BC_LOCK = threading.Lock()
+BC_JOB: dict = {"state": "idle"}
+BC_PER_RUN = 6            # invites downloaded per check (the rest wait for the next)
+
+
+def bc_set(app, **kv):
+    c = app.db()
+    try:
+        for k, v in kv.items():
+            c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, str(v)))
+        c.commit()
+    finally:
+        c.close()
+
+
+def bc_run(cfg: dict, mode: str, ids: list | None = None, out: Path | None = None):
+    """Run the reader; yields its messages (progress kept in BC_JOB)."""
+    import subprocess
+    env = {**os.environ, "FBM_HOME": str(FBM_HOME), "BC_USER": cfg.get("bc_username", ""), "BC_PASS": cfg.get("bc_password", ""),
+           "BC_MODE": mode, "BC_IDS": ",".join(ids or []), "BC_OUT": str(out or (FBM_HOME / "bc-downloads"))}
+    import tempfile
+    errf = tempfile.TemporaryFile(mode="w+")   # never a pipe: the browser's chatter would fill it and stall the reader
+    proc = subprocess.Popen([fbm_node(), str(BC_SCRIPT)], env=env, cwd=str(FBM_HOME),
+                            stdout=subprocess.PIPE, stderr=errf, text=True)
+    deadline = time.time() + 600 + 1800 * len(ids or [])
+    got_end = False
+    for line in proc.stdout:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        with BC_LOCK:
+            if "step" in msg and len(msg) == 1:
+                BC_JOB["step"] = msg["step"]
+            if msg.get("needs_code"):
+                BC_JOB.update({"state": "needs_code", "prompt": msg.get("prompt", "")})
+            elif BC_JOB.get("state") == "needs_code" and "step" in msg:
+                BC_JOB["state"] = "running"
+        if msg.get("done") or msg.get("error"):
+            got_end = True
+        yield msg
+        if time.time() > deadline:
+            proc.kill()
+            break
+    proc.wait(timeout=30)
+    errf.seek(0)
+    err = (errf.read() or "").strip()
+    errf.close()
+    if not got_end:
+        yield {"error": f"The BuildingConnected reader stopped unexpectedly. {err[-400:]}".strip()}
+
+
+def bc_add_pdf(app, c, pid: str, name: str, src: Path, used: set) -> bool:
+    """One PDF into the project (blob store + pdfs row), under a unique name."""
+    size = src.stat().st_size
+    if size <= 0 or size > MAX_PDF:
+        return False
+    h = hashlib.sha256()
+    with open(src, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    dest = app.blob_path(digest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists():
+        shutil.copyfile(src, dest)
+    base = re.sub(r"\s+", " ", name).strip()[:180] or "drawings.pdf"
+    if not base.lower().endswith(".pdf"):
+        base += ".pdf"
+    final, n = base, 2
+    while final.lower() in used:
+        final = f"{base[:-4]} ({n}).pdf"
+        n += 1
+    used.add(final.lower())
+    c.execute("INSERT INTO pdfs VALUES (?,?,?,?,?,?)", (pid, final, digest, 1, size, time.time()))
+    return True
+
+
+def bc_import(app, inv: dict, owner: int) -> tuple[str, int, str]:
+    """A downloaded invite → a new project with its PDFs. (project id, PDFs, note)"""
+    import tempfile
+    import zipfile
+    folder = Path(inv.get("dir") or "")
+    name = re.sub(r"\s+", " ", inv.get("name") or "BuildingConnected invite").strip()
+    if inv.get("client"):
+        name = f"{name} ({inv['client']})"
+    c = app.db()
+    try:
+        pid = secrets.token_hex(8)
+        now = time.time()
+        c.execute("INSERT INTO projects (id, name, created_by, created_at, updated_at, deleted, industry) VALUES (?,?,?,?,?,0,?)",
+                  (pid, name[:120], owner, now, now, ""))
+        used: set = set()
+        added, skipped = 0, list(inv.get("skipped") or [])
+        for f in inv.get("files") or []:
+            src = folder / f["path"]
+            try:
+                src.resolve().relative_to(folder.resolve())
+            except ValueError:
+                continue
+            if not src.exists():
+                continue
+            label = f["path"].replace("\\", "/").replace("/", " - ")
+            if src.suffix.lower() == ".zip":
+                try:
+                    with zipfile.ZipFile(src) as z:
+                        total = 0
+                        for zi in z.infolist():
+                            if zi.is_dir() or not zi.filename.lower().endswith(".pdf") or "__MACOSX" in zi.filename:
+                                continue
+                            total += zi.file_size
+                            if zi.file_size > MAX_PDF or total > 4 * MAX_PDF:
+                                skipped.append({"name": zi.filename, "why": "too large"})
+                                continue
+                            with tempfile.NamedTemporaryFile(dir=str(folder), suffix=".pdf", delete=False) as tmp:
+                                with z.open(zi) as zf:
+                                    shutil.copyfileobj(zf, tmp, 1024 * 1024)
+                            try:
+                                inner = " - ".join(x for x in zi.filename.replace("\\", "/").split("/") if x not in ("", ".", ".."))
+                                added += bc_add_pdf(app, c, pid, inner, Path(tmp.name), used)
+                            finally:
+                                os.unlink(tmp.name)
+                except zipfile.BadZipFile:
+                    skipped.append({"name": f["path"], "why": "damaged zip"})
+            elif src.suffix.lower() == ".pdf":
+                added += bc_add_pdf(app, c, pid, label, src, used)
+        c.execute("INSERT INTO project_prep VALUES (?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
+                  (pid, "queued" if added else "nothing", "buildingconnected", json.dumps({"skipped": skipped[:40]}), now))
+        c.commit()
+    finally:
+        c.close()
+    shutil.rmtree(folder, ignore_errors=True)
+    note = f"{added} PDF{'s' if added != 1 else ''}" + (f", {len(skipped)} other file{'s' if len(skipped) != 1 else ''} left out" if skipped else "")
+    return pid, added, note
+
+
+def bc_owner(app, cfg: dict) -> int:
+    c = app.db()
+    try:
+        oid = int(cfg.get("bc_owner") or 0)
+        if oid and c.execute("SELECT 1 FROM users WHERE id=?", (oid,)).fetchone():
+            return oid
+        r = c.execute("SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1").fetchone()
+        return r["id"] if r else 1
+    finally:
+        c.close()
+
+
+def bc_start(app, only: list | None = None, auto: bool = False) -> dict:
+    """Check the bid board (unless only: just import those invites), download
+    the new invites' drawings and make them projects. One run at a time."""
+    with BC_LOCK:
+        if BC_JOB.get("state") in ("running", "needs_code"):
+            return dict(BC_JOB)
+        BC_JOB.clear()
+        BC_JOB.update({"state": "running", "step": "Starting", "started": time.time(), "auto": auto, "imported": [], "new": 0})
+    c = app.db()
+    try:
+        cfg = get_settings(c)
+    finally:
+        c.close()
+
+    def finish(**kv):
+        with BC_LOCK:
+            BC_JOB.update({"finished": time.time(), **kv})
+        bc_set(app, bc_last_run=time.time(), bc_last_error=kv.get("error", ""))
+
+    def run():
+        try:
+            if not only:
+                invites = None
+                for msg in bc_run(cfg, "list"):
+                    if msg.get("error"):
+                        return finish(state="error", error=msg["error"])
+                    if msg.get("done"):
+                        invites = msg.get("invites") or []
+                c = app.db()
+                try:
+                    first = not c.execute("SELECT 1 FROM bc_invites LIMIT 1").fetchone()
+                    now, fresh = time.time(), 0
+                    for iv in invites or []:
+                        if not re.fullmatch(r"[0-9a-f]{24}", str(iv.get("id") or "")):
+                            continue
+                        known = c.execute("SELECT state FROM bc_invites WHERE id=?", (iv["id"],)).fetchone()
+                        vals = (str(iv.get("name") or "")[:200], str(iv.get("trade") or "")[:120], str(iv.get("client") or "")[:160],
+                                str(iv.get("city") or "")[:80], iv.get("due") or None, iv.get("invited") or None)
+                        if known:
+                            c.execute("UPDATE bc_invites SET name=?, trade=?, client=?, city=?, due=?, invited=? WHERE id=?", (*vals, iv["id"]))
+                        else:
+                            fresh += 0 if first else 1
+                            c.execute("INSERT INTO bc_invites (id, name, trade, client, city, due, invited, state, seen_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                                      (iv["id"], *vals, "baseline" if first else "new", now))
+                    c.commit()
+                    queue = [r["id"] for r in c.execute("SELECT id FROM bc_invites WHERE state IN ('new','queued') ORDER BY seen_at LIMIT ?", (BC_PER_RUN,))]
+                finally:
+                    c.close()
+                with BC_LOCK:
+                    BC_JOB["new"] = fresh
+                    BC_JOB["baseline"] = first
+            else:
+                queue = only[:BC_PER_RUN]
+            if not queue:
+                return finish(state="done")
+            owner = bc_owner(app, cfg)
+            for msg in bc_run(cfg, "download", queue):
+                if msg.get("error"):
+                    return finish(state="error", error=msg["error"])
+                iv = msg.get("invite")
+                if not iv:
+                    continue
+                c = app.db()
+                try:
+                    if iv.get("error"):
+                        c.execute("UPDATE bc_invites SET state='failed', note=? WHERE id=?", (iv["error"][:300], iv["id"]))
+                        c.commit()
+                        continue
+                finally:
+                    c.close()
+                pid, added, note = bc_import(app, iv, owner)
+                c = app.db()
+                try:
+                    c.execute("UPDATE bc_invites SET state='imported', project_id=?, files=?, note=?, imported_at=? WHERE id=?",
+                              (pid, added, note, time.time(), iv["id"]))
+                    c.commit()
+                finally:
+                    c.close()
+                with BC_LOCK:
+                    BC_JOB["imported"].append({"id": iv["id"], "project_id": pid, "name": iv.get("name", ""), "pdfs": added})
+                print(f"[takeoff] BuildingConnected: imported {iv.get('name', '')!r} — {note}", flush=True)
+            finish(state="done")
+        except Exception as e:   # noqa: BLE001 — reported to the app
+            finish(state="error", error=f"The bid import failed ({type(e).__name__}: {e}).")
+
+    threading.Thread(target=run, daemon=True).start()
+    return dict(BC_JOB)
+
+
+def bc_loop(app):
+    """Checks the bid board on its own every bc_every minutes (Settings → BuildingConnected)."""
+    time.sleep(90)
+    while True:
+        try:
+            c = app.db()
+            try:
+                cfg = get_settings(c)
+            finally:
+                c.close()
+            every = max(15, int(cfg.get("bc_every") or 60)) * 60
+            due = (cfg.get("bc_auto") == "1" and cfg.get("bc_username") and cfg.get("bc_password") and not fbm_ready()
+                   and time.time() - float(cfg.get("bc_last_run") or 0) >= every
+                   and BC_JOB.get("state") not in ("running", "needs_code"))
+            if due:
+                bc_start(app, auto=True)
+        except Exception as e:   # noqa: BLE001 — never stop the loop
+            print(f"[takeoff] BuildingConnected check failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        time.sleep(300)
 
 
 def fbm_auto_apply(app, job: dict) -> dict:
@@ -1581,6 +1907,82 @@ class Handler(BaseHTTPRequestHandler):
                 FBM_JOB.update({"state": "running", "step": "Checking the code"})
             (FBM_HOME / "code.txt").write_text(code)
             return self.send_json(200, {"ok": True})
+        if p == ["settings", "bc"] and m == "GET":
+            self.require_admin(c)
+            cfg = get_settings(c)
+            return self.send_json(200, {"bc_username": cfg.get("bc_username", ""), "has_password": bool(cfg.get("bc_password")),
+                                        "bc_auto": cfg.get("bc_auto") == "1", "bc_every": int(cfg.get("bc_every") or 60),
+                                        "installed": not fbm_ready(), "install_hint": fbm_ready(),
+                                        "last_run": float(cfg.get("bc_last_run") or 0), "last_error": cfg.get("bc_last_error", "")})
+        if p == ["settings", "bc"] and m == "PUT":
+            me_ = self.require_admin(c)
+            body = self.read_json()
+            for k in BC_KEYS:
+                if k not in body:
+                    continue
+                v = str(body[k] or "").strip()
+                if k == "bc_password" and not v:
+                    continue   # blank = keep the saved password
+                if k == "bc_auto":
+                    v = "1" if body[k] in (True, "1", "true", 1) else "0"
+                if k == "bc_every":
+                    v = str(max(15, min(1440, int(v)))) if v.isdigit() else "60"
+                c.execute("INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v[:300]))
+            # imported projects are created as the admin who set this up
+            c.execute("INSERT INTO settings VALUES ('bc_owner',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(me_["id"]),))
+            return self.send_json(200, {"ok": True})
+        if p == ["bc", "sync"] and m == "POST":
+            self.require_admin(c)
+            hint = fbm_ready()
+            if hint:
+                raise ApiError(400, hint)
+            cfg = get_settings(c)
+            if not (cfg.get("bc_username") and cfg.get("bc_password")):
+                raise ApiError(400, "Add the BuildingConnected email and password under Settings → BuildingConnected first.")
+            c.commit()
+            return self.send_json(200, bc_start(self.app))
+        if p == ["bc", "sync"] and m == "GET":
+            self.require_admin(c)
+            with BC_LOCK:
+                return self.send_json(200, dict(BC_JOB))
+        if p == ["bc", "code"] and m == "POST":
+            self.require_admin(c)
+            code = re.sub(r"\s+", "", str(self.read_json().get("code") or ""))
+            if not re.fullmatch(r"[A-Za-z0-9-]{3,12}", code):
+                raise ApiError(400, "That doesn't look like a sign-in code.")
+            with BC_LOCK:
+                if BC_JOB.get("state") != "needs_code":
+                    raise ApiError(400, "BuildingConnected isn't waiting for a code right now.")
+                BC_JOB.update({"state": "running", "step": "Checking the code"})
+            (FBM_HOME / "bc-code.txt").write_text(code)
+            return self.send_json(200, {"ok": True})
+        if p == ["bc", "invites"] and m == "GET":
+            self.require_admin(c)
+            rows = c.execute("""SELECT b.*, pr.name AS project_name, pr.deleted AS project_deleted, pp.state AS prep
+                                FROM bc_invites b LEFT JOIN projects pr ON pr.id=b.project_id LEFT JOIN project_prep pp ON pp.project_id=b.project_id
+                                ORDER BY COALESCE(b.invited, '') DESC, b.seen_at DESC LIMIT 300""").fetchall()
+            return self.send_json(200, {"invites": [{**{k: r[k] for k in ("id", "name", "trade", "client", "city", "due", "invited", "state",
+                                                                         "project_id", "files", "note", "imported_at", "prep")},
+                                                     "project_deleted": bool(r["project_deleted"])} for r in rows]})
+        if len(p) == 4 and p[:2] == ["bc", "invites"] and p[3] == "import" and m == "POST":
+            self.require_admin(c)
+            row = c.execute("SELECT id, state FROM bc_invites WHERE id=?", (p[2],)).fetchone()
+            if not row:
+                raise ApiError(404, "That invite isn't on the list.")
+            hint = fbm_ready()
+            if hint:
+                raise ApiError(400, hint)
+            if BC_JOB.get("state") in ("running", "needs_code"):
+                raise ApiError(409, "A BuildingConnected check is running — try again when it finishes.")
+            c.execute("UPDATE bc_invites SET state='queued', note=NULL WHERE id=?", (row["id"],))
+            c.commit()
+            return self.send_json(200, bc_start(self.app, only=[row["id"]]))
+        if p == ["bc", "debug"] and m == "GET":
+            self.require_admin(c)
+            import base64
+            shot, note = FBM_HOME / "debug" / "bc-last.png", FBM_HOME / "debug" / "bc-last.txt"
+            return self.send_json(200, {"image": ("data:image/png;base64," + base64.b64encode(shot.read_bytes()).decode()) if shot.exists() else "",
+                                        "note": note.read_text()[:6000] if note.exists() else ""})
         if p == ["fbm", "debug"] and m == "GET":
             self.require_admin(c)
             import base64
@@ -1623,6 +2025,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.ai_review_ceilings(c, me)
         if p == ["ai", "read-notes"] and m == "POST":
             return self.ai_read_notes(c, me)
+        if p == ["ai", "formula"] and m == "POST":
+            return self.ai_formula(c, me)
         if p == ["ai", "feedback"] and m == "POST":
             body = self.read_json()
             log_id = int(body.get("log_id") or 0)
@@ -1689,9 +2093,23 @@ class Handler(BaseHTTPRequestHandler):
             rows = c.execute("""
               SELECT pr.*, u.name AS creator, (SELECT COUNT(*) FROM pdfs WHERE project_id=pr.id) AS plans
               FROM projects pr LEFT JOIN users u ON u.id=pr.created_by WHERE pr.deleted=0 ORDER BY pr.updated_at DESC""").fetchall()
+            bc = {r_["project_id"]: r_ for r_ in c.execute("SELECT project_id, client, trade, due FROM bc_invites WHERE project_id IS NOT NULL")}
+            prep = {r_["project_id"]: r_ for r_ in c.execute("SELECT project_id, state, summary FROM project_prep")}
+
+            def prep_of(pid_):
+                r_ = prep.get(pid_)
+                if not r_:
+                    return None
+                try:
+                    summ = json.loads(r_["summary"] or "{}")
+                except ValueError:
+                    summ = {}
+                return {"state": r_["state"], "summary": summ}
             return self.send_json(200, {"projects": [{
                 "id": r["id"], "name": r["name"], "creator": r["creator"] or "", "created_by": r["created_by"],
                 "created_at": r["created_at"], "updated_at": r["updated_at"], "plans": r["plans"], "industry": r["industry"] or "",
+                "bc": ({"client": bc[r["id"]]["client"] or "", "trade": bc[r["id"]]["trade"] or "", "due": bc[r["id"]]["due"]} if r["id"] in bc else None),
+                "prep": prep_of(r["id"]),
                 "can_delete": me["role"] == "admin" or r["created_by"] == me["id"]} for r in rows]})
         if p == ["projects"] and m == "POST":
             body = self.read_json()
@@ -2274,6 +2692,46 @@ class Handler(BaseHTTPRequestHandler):
                   ("vision_ceilings", me["id"], digest, model, reply, json.dumps(clean), ms, time.time()))
         return self.send_json(200, {"verdicts": clean, "ms": ms, "model": model})
 
+    def ai_formula(self, c, me):
+        """Plain English ("furring channel every 2'") → a material-line formula
+        the assembly builder evaluates (web/src/lib/formula.js). Only the listed
+        quantities, numbers, + - * / ( ) and ceil/floor/round/min/max pass."""
+        cfg = get_settings(c)
+        if not ai_ready(cfg):
+            raise ApiError(400, "AI isn't connected yet. An admin can add it on the Team page.")
+        body = self.read_json()
+        said = str(body.get("text") or "").strip()[:600]
+        if len(said) < 3:
+            raise ApiError(400, "Describe how this material is figured.")
+        material = str(body.get("material") or "").strip()[:200]
+        unit = str(body.get("unit") or "").strip()[:30]
+        kind = str(body.get("kind") or "").strip()[:20]
+        current = str(body.get("current") or "").strip()[:300]
+        vals = body.get("values") if isinstance(body.get("values"), dict) else {}
+        values = ", ".join(f"{k}={round(float(v), 2)}" for k, v in vals.items() if k in FORMULA_VARS and isinstance(v, (int, float)))[:600]
+        prompt = (FORMULA_PROMPT + f"\n\nMATERIAL: {material or '(not named)'}" + (f"\nBOUGHT BY THE: {unit}" if unit else "")
+                  + (f"\nASSEMBLY KIND: {kind}" if kind else "") + (f"\nCURRENT FORMULA: {current}" if current else "")
+                  + (f"\nTHIS ASSEMBLY'S VALUES NOW: {values}" if values else "") + f"\n\nTHE ESTIMATOR SAYS: {said}")
+        model = ai_model(cfg)
+        t0 = time.time()
+        out = ai_request(cfg, "/chat/completions", {
+            "model": model, "temperature": 0, "max_tokens": 600,
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": [{"role": "user", "content": prompt}],
+        })
+        ms = int((time.time() - t0) * 1000)
+        reply = ((out.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        if isinstance(reply, list):
+            reply = "".join(part.get("text", "") for part in reply if isinstance(part, dict))
+        result = extract_json_object(reply) or {}
+        formula = str(result.get("formula") or "").strip()[:300]
+        problem = formula_problem(formula)
+        c.execute("INSERT INTO ai_log (kind, user_id, image_hash, model, raw, result, ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                  ("formula", me["id"], None, model, reply, json.dumps(result) if result else None, ms, time.time()))
+        if problem:
+            return self.send_json(200, {"formula": "", "error": f"The AI's formula couldn't be used ({problem}). Try saying it another way.", "ms": ms})
+        return self.send_json(200, {"formula": formula, "explanation": str(result.get("explanation") or "")[:400], "ms": ms})
+
     def ai_read_notes(self, c, me):
         """Drawing notes/legends/keynotes (text) → which walls are in scope, as JSON.
         Logged in ai_log (kind "notes") like schedule reads: training data."""
@@ -2506,6 +2964,7 @@ def main(argv=None):
     data.mkdir(parents=True, exist_ok=True)
     Handler.app = App(data, dist)
     threading.Thread(target=fbm_daily_loop, args=(Handler.app,), daemon=True).start()
+    threading.Thread(target=bc_loop, args=(Handler.app,), daemon=True).start()
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     httpd.daemon_threads = True
     print(f"[takeoff] Vanguard Takeoff on http://{args.host}:{args.port}  (data: {data})", flush=True)

@@ -429,6 +429,21 @@ class ServerTest(unittest.TestCase):
             self.assertEqual((s, out2["walls"][0]["tag"]), (200, "P1"))
             self.assertNotIn("reasoning_effort", seen["body"])
             seen.pop("reject_effort")
+            # plain English → a formula the builder can evaluate
+            seen["reply"] = '{"formula": "ceil(SF / 16) * (PLENUM + 1) / 12", "explanation": "a rod every 4x4, deck to ceiling plus 1 foot, 12 foot lengths"}'
+            s, out, _ = admin.req("POST", "/api/ai/formula", {"text": "suspended rod every 4x4, U/S of deck to ceiling plus 1'", "material": "Pencil rod 1/4\" (12' pc)", "unit": "pc",
+                                                              "values": {"SF": 1000, "PLENUM": 5, "bogus": 3}})
+            self.assertEqual((s, out["formula"]), (200, "ceil(SF / 16) * (PLENUM + 1) / 12"))
+            fsent = seen["body"]["messages"][0]["content"]
+            self.assertIn("suspended rod every 4x4", fsent)
+            self.assertIn("SF=1000", fsent)
+            self.assertNotIn("bogus", fsent)
+            for bad in ('{"formula": "SF * fetch(1)"}', '{"formula": "SF * (2"}', 'no json here'):
+                seen["reply"] = bad
+                s, out, _ = admin.req("POST", "/api/ai/formula", {"text": "every 2 feet"})
+                self.assertEqual((s, out["formula"]), (200, ""))
+                self.assertIn("couldn't be used", out["error"])
+            self.assertEqual(admin.req("POST", "/api/ai/formula", {"text": ""})[0], 400)
             self.assertIn("from A002 p3", sent)
             # scope notes → JSON object (fenced, with chatter) normalised
             seen["reply"] = 'Here you go:\n```json\n{"existing_walls_in_scope": "no", "reason": "Existing walls to remain, no work.", "notes": [{"mark": "4", "text": "Fur out existing wall", "action": "fur_existing", "rooms": ["EXAM 7"], "wall_type": "F1"}], "wall_types": [{"tag": "wp-1", "typical": true, "condition": "none", "stud_in": 3.625, "board_in": 0.5, "layers_per_side": 1, "sides": 2}, {"tag": "WP-2", "typical": false, "condition": "pocket_door", "condition_text": "AT POCKET DOOR LOCATIONS", "stud_in": 6, "board_in": 0.5}], "legend": [{"label": "EXISTING WALL TO REMAIN", "meaning": "existing_wall"}, {"label": "DOOR TAG", "meaning": "door_tag", "prefix": "D"}]}\n```'
@@ -614,3 +629,100 @@ class ScopeTest(unittest.TestCase):
         self.assertIn("Exterior heavy-gauge steel stud", ours)
         self.assertIn("Only interior partitions", server.scope_block({"ai_scope": "Only interior partitions"}))
         self.assertNotIn("Fire stopping", server.scope_block({"ai_scope": "Only interior partitions"}))
+
+
+class BuildingConnectedTest(unittest.TestCase):
+    """The bid board import with a stand-in for the browser reader."""
+    setUp = ServerTest.setUp
+    tearDown = ServerTest.tearDown
+
+    def test_new_invites_become_projects(self):
+        import io
+        import time
+        import zipfile
+        board = {"invites": []}
+        downloads = Path(self.tmp.name) / "bc"
+
+        def pdf(n):
+            return b"%PDF-1.4 " + str(n).encode() * 50
+
+        def fake_run(cfg, mode, ids=None, out=None):
+            self.assertEqual((cfg["bc_username"], cfg["bc_password"]), ("est@v.ca", "pw"))
+            if mode == "list":
+                yield {"step": "Reading the bid board"}
+                yield {"done": True, "invites": board["invites"]}
+                return
+            for i in ids:
+                d = downloads / i
+                (d / "Drawings").mkdir(parents=True, exist_ok=True)
+                (d / "Drawings" / "A101.pdf").write_bytes(pdf(1))
+                buf = io.BytesIO()
+                with zipfile.ZipFile(buf, "w") as z:
+                    z.writestr("Tender/Arch/A-201.pdf", pdf(2))
+                    z.writestr("Tender/Specs/09 21 16.pdf", pdf(3))
+                    z.writestr("Tender/readme.txt", "x")
+                    z.writestr("../../evil.pdf", pdf(4))
+                (d / "Tender Package.zip").write_bytes(buf.getvalue())
+                yield {"invite": {"id": i, "name": f"Job {i[-2:]}", "client": "Acme GC", "dir": str(d),
+                                  "files": [{"path": "Drawings/A101.pdf"}, {"path": "Tender Package.zip"}, {"path": "../../etc/passwd"}],
+                                  "skipped": [{"name": "Bid form.xlsx", "why": "not a PDF or zip"}]}}
+            yield {"done": True}
+
+        old_run, old_ready = server.bc_run, server.fbm_ready
+        server.bc_run, server.fbm_ready = fake_run, (lambda: "")
+        try:
+            admin = Client(self.port)
+            admin.req("POST", "/api/setup", {"name": "A", "email": "bc@v.ca", "password": "correct horse"})
+            self.assertEqual(admin.req("POST", "/api/bc/sync")[0], 400)          # no sign-in saved yet
+            self.assertEqual(admin.req("PUT", "/api/settings/bc", {"bc_username": "est@v.ca", "bc_password": "pw", "bc_auto": True, "bc_every": 5})[0], 200)
+            s, cfg, _ = admin.req("GET", "/api/settings/bc")
+            self.assertEqual((cfg["has_password"], cfg["bc_auto"], cfg["bc_every"]), (True, True, 15))
+            self.assertNotIn("bc_password", cfg)
+
+            def sync():
+                admin.req("POST", "/api/bc/sync")
+                for _ in range(100):
+                    job = admin.req("GET", "/api/bc/sync")[1]
+                    if job["state"] in ("done", "error"):
+                        return job
+                    time.sleep(0.05)
+                self.fail("the sync never finished")
+            a, b, c = "a" * 24, "b" * 24, "c" * 24
+            # first check: what's already on the board is the baseline — nothing imported
+            board["invites"] = [{"id": a, "name": "Old job", "trade": "Drywall"}, {"id": b, "name": "Older job", "trade": "Drywall"}]
+            job = sync()
+            self.assertEqual((job["state"], job["imported"]), ("done", []))
+            states = {i["id"]: i["state"] for i in admin.req("GET", "/api/bc/invites")[1]["invites"]}
+            self.assertEqual(states, {a: "baseline", b: "baseline"})
+            self.assertEqual(admin.req("GET", "/api/projects")[1]["projects"], [])
+            # a new invite arrives → downloaded, project made with every PDF (zips unpacked)
+            board["invites"].append({"id": c, "name": "New job", "trade": "Drywall & Framing", "client": "Acme GC", "due": "2026-12-20T19:00:00Z"})
+            job = sync()
+            self.assertEqual((job["state"], job["new"], len(job["imported"])), ("done", 1, 1))
+            pid = job["imported"][0]["project_id"]
+            names = sorted(x["name"] for x in admin.req("GET", f"/api/projects/{pid}/pdfs")[1]["pdfs"])
+            self.assertEqual(names, ["Drawings - A101.pdf", "Tender - Arch - A-201.pdf", "Tender - Specs - 09 21 16.pdf", "evil.pdf"])
+            s, raw, _ = admin.req("GET", f"/api/projects/{pid}/pdfs/Drawings%20-%20A101.pdf")
+            self.assertEqual(raw, pdf(1))
+            proj = next(x for x in admin.req("GET", "/api/projects")[1]["projects"] if x["id"] == pid)
+            self.assertEqual((proj["name"], proj["bc"]["client"], proj["bc"]["due"], proj["prep"]["state"]), ("Job cc (Acme GC)", "Acme GC", "2026-12-20T19:00:00Z", "queued"))
+            inv = {i["id"]: i for i in admin.req("GET", "/api/bc/invites")[1]["invites"]}
+            self.assertEqual((inv[c]["state"], inv[c]["project_id"]), ("imported", pid))
+            self.assertIn("1 other file left out", inv[c]["note"])
+            self.assertFalse((downloads / c).exists())                       # downloads cleaned up
+            # the same board again: nothing new
+            self.assertEqual(sync()["imported"], [])
+            # an older invite imported on request
+            s, job, _ = admin.req("POST", f"/api/bc/invites/{a}/import")
+            self.assertEqual(s, 200)
+            for _ in range(100):
+                job = admin.req("GET", "/api/bc/sync")[1]
+                if job["state"] == "done":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(job["imported"]), 1)
+            self.assertEqual(admin.req("POST", f"/api/bc/invites/{'f' * 24}/import")[0], 404)
+            # codes only when one is asked for
+            self.assertEqual(admin.req("POST", "/api/bc/code", {"code": "123456"})[0], 400)
+        finally:
+            server.bc_run, server.fbm_ready = old_run, old_ready

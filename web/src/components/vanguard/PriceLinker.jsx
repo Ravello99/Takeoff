@@ -93,7 +93,7 @@ export default function PriceLinker({ assemblies, library, onApply, onClose, tit
           {stillUnpriced > 0 && <span className="pl-warn">{stillUnpriced} line{stillUnpriced === 1 ? "" : "s"} still without a price — pick an item or type the price</span>}
         </div>
         <div className="pl-body">
-          {!library?.length && <p className="pl-empty">The price list is empty — import one under Pre-Made Assemblies → Materials first.</p>}
+          {!library?.length && <p className="pl-empty">The price list is empty — import one on the Materials page first.</p>}
           <table className="pl-table">
             <thead><tr><th /><th>Status</th><th>Material line</th><th>Price list item</th><th className="pl-r">Price</th></tr></thead>
             <tbody>

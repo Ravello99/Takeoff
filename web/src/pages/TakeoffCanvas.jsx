@@ -241,6 +241,7 @@ import { metaDelete } from "../lib/store.js";
 import PriceLinker from "../components/vanguard/PriceLinker.jsx";
 import { normRect, inPlanArea, exampleOf, matchExample, isExistingPen, tagMarksAt, tagMarksByStyle, TAG_LIKE, firmName, fillChain, splitSchedule } from "../lib/wallTeach";
 import ProjectAssemblies from "../components/vanguard/ProjectAssemblies.jsx";
+import AssemblyBuilder from "../components/vanguard/AssemblyBuilder.jsx";
 import AiChat from "../components/vanguard/AiChat.jsx";
 import { applyChatAction, chatContext } from "../lib/chatActions.js";
 import { DRYWALL_DEFAULTS } from "../lib/drywallDefaults";
@@ -443,7 +444,8 @@ export default function TakeoffCanvas() {
   const [schedOpen, setSchedOpen] = useState(false);   // AI tools → Read schedule (the project's own wall schedule → project assemblies)
   const [aiEnabled, setAiEnabled] = useState(false);
   const schedCacheRef = useRef(new Map());   // sheet key → { label, score, text, heading } — a page is searched once per session
-  const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Assemblies page
+  const [projAsmOpen, setProjAsmOpen] = useState(false);   // the in-project Estimate details page
+  const [asmBuilderOpen, setAsmBuilderOpen] = useState(false);   // the job's Assemblies tab (materials, prices, formulas, labor)
   const [projAsmFocus, setProjAsmFocus] = useState(null);
   const [proposalOpen, setProposalOpen] = useState(false);   // the proposal generator (server projects) // the assembly the Estimate details page opens on (from a takeoff card)
   const [aiChatOpen, setAiChatOpen] = useState(false);     // Ask AI — the project chat
@@ -11809,7 +11811,6 @@ export default function TakeoffCanvas() {
         pending={shapes.filter((shape) => shape.origin?.reviewed === false).length} running={agentRunning}
         simple={simple}
         onProjects={store.kind === "server" ? closeProject : undefined}
-        onAssemblies={store.kind === "server" ? () => window.open("/assemblies", "_blank", "noopener") : undefined}
         onPremium={undefined} onReport={() => setShowReport(true)} onProposal={store.projectId ? () => setProposalOpen(true) : null} onFocus={toggleFocusMode} onClassic={() => workspacePrefs.setEnabled(false)}
         onControls={() => setWorkspaceControlsOpen((v) => !v)} controlsOpen={workspaceControlsOpen} onSearch={() => setWorkspaceSearchOpen(true)}
         pinControl={pinButton}
@@ -11843,7 +11844,8 @@ export default function TakeoffCanvas() {
           { id: "theme-toggle", label: workspaceArrangement.look === "light" ? "Dark theme" : "Light theme", onSelect: () => workspacePrefs.update({ look: workspaceArrangement.look === "light" ? "graphite" : "light" }) },
         ]}
         presence={<PresenceChip bridge={store.syncBridge} />}
-        onProjectAssemblies={() => setProjAsmOpen((v) => !v)} projectAssembliesOpen={projAsmOpen}
+        onProjectAssemblies={() => { setAsmBuilderOpen(false); setProjAsmOpen((v) => !v); }} projectAssembliesOpen={projAsmOpen}
+        onAssemblyBuilder={() => { setProjAsmOpen(false); setAsmBuilderOpen((v) => !v); }} assemblyBuilderOpen={asmBuilderOpen}
         aiStatus={aiStatus} onAiChat={aiEnabled ? () => setAiChatOpen((v) => !v) : null} aiChatOpen={aiChatOpen}
         fileMenu={<><ToolMenu title="Files and workspace" face={<span>File</span>} onOpenChange={onMenuDepth} items={sheetMenuItems} /><PresenceChip bridge={store.syncBridge} /><AccountChip note={cloudMode ? "Synced to Google Drive" : "Local workspace"} onOpenChange={onMenuDepth} /></>}
         conditionControl={<><label className="calm-condition-label" htmlFor="workspace-condition">Assembly</label><select id="workspace-condition" value={activeCond || ""} onChange={(e) => activateCondition(e.target.value)} title={tool === "select" && selectedId ? "Reassign selected measurement" : "Condition for the next measurement"}>
@@ -15082,6 +15084,15 @@ export default function TakeoffCanvas() {
         <ProposalPage projectId={store.projectId} projectName={projectName} clientInfo={clientInfo}
           conditions={conditions} shapes={shapes} onClose={() => setProposalOpen(false)}
           onExport={() => saveTrainingSnapshot("proposal")} />
+      )}
+      {asmBuilderOpen && !showReport && (
+        <AssemblyBuilder
+          conditions={conditions} shapes={shapes} usedCondIds={usedCondIds} library={matLib}
+          onUpdate={updateCondById} aiEnabled={aiEnabled}
+          onMeasure={(id) => { activateCondition(id, { reassign: false }); setAsmBuilderOpen(false); }}
+          onOpenDetails={() => { setAsmBuilderOpen(false); setProjAsmOpen(true); }}
+          onClose={() => setAsmBuilderOpen(false)}
+        />
       )}
       {projAsmOpen && !showReport && (
         <ProjectAssemblies

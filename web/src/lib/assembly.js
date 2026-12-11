@@ -152,8 +152,9 @@ export function applyVariables(lines, c) {
       const per = Number(m.per) || 0;
       const rep = String(v.replaces || "").trim();
       const altName = rep && m.name.toLowerCase().includes(rep.toLowerCase()) ? m.name.replace(new RegExp(rep.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), v.with.trim()) : `${m.name} — ${v.with.trim()}`;
-      if (s < 1) next.push({ ...m, per: per / (1 - s) });
-      next.push({ ...m, name: altName, per: per / s, lib_id: undefined, unit_cost: undefined, note: `${v.label || "conditional"}${v.where ? ` (${v.where})` : ""} — ${Math.round(s * 100)}%` });
+      // share: the part of the line each half covers (a line's own formula is scaled by it)
+      if (s < 1) next.push({ ...m, per: per / (1 - s), share: (Number(m.share) || 1) * (1 - s) });
+      next.push({ ...m, name: altName, per: per / s, share: (Number(m.share) || 1) * s, lib_id: undefined, unit_cost: undefined, note: `${v.label || "conditional"}${v.where ? ` (${v.where})` : ""} — ${Math.round(s * 100)}%` });
     }
     out = next;
   }

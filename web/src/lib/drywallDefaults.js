@@ -143,13 +143,22 @@ const BASE_DEFAULTS = [
       { name: "Joint tape, paper (500' roll)", per: 1350, basis: "area", unit: "roll" },
       { name: "Joint compound, all-purpose (4.5 gal box)", per: 490, basis: "area", unit: "box", note: "Level 4 finish" },
     ] },
-  { finish_tag: "C4", category: "Ceilings", measure: "area", board_layers: 1, stud_oc_in: 16, color: "#1d4ed8", hatch: "horiz", waste_pct: 10,
-    spec: { description: "Gypsum board ceiling on black iron: 1-1/2\" carrying channel @ 4' o.c., 7/8\" furring channel @ 16\" o.c., 1 layer 5/8\" Type X", remarks: CEIL },
+  // Vanguard's usual drywall ceiling: 1-1/2" U-bar (carrying channel) every 4',
+  // 7/8" furring channel across it at the spacing (OC, 24" = every 2'), hung on a
+  // rod every 4' × 4' — pencil rod usually, threaded rod with a clip sometimes
+  // (the assembly's `hanger` picks which lines count). Rod length = underside of
+  // deck to the finished ceiling + 1' (DECK − CEIL + 1 → PLENUM + 1).
+  { finish_tag: "C4", category: "Ceilings", measure: "area", board_layers: 1, stud_oc_in: 24, hanger: "pencil", color: "#1d4ed8", hatch: "horiz", waste_pct: 10,
+    spec: { description: "Gypsum board ceiling: 1-1/2\" U-bar @ 4' o.c., 7/8\" furring channel @ 24\" o.c., rod hangers @ 4' × 4', 1 layer 5/8\" Type X", remarks: CEIL + "; set the ceiling height and the underside of deck" },
     materials: [
-      { name: "Carrying channel 1-1/2\" (12' pc)", per: 48, basis: "area", unit: "pc", note: "@ 4' o.c." },
-      { name: "Furring (hat) channel 7/8\" (12' pc)", per: 15.24, basis: "area", unit: "pc", note: "@ 16\" o.c. + 5%", scale: "oc_chan" },
-      { name: "Hanger wire 8ga + anchor", per: 16, basis: "area", unit: "ea", note: "@ 4' × 4'" },
-      { name: "Tie wire 18ga (roll)", per: 1000, basis: "area", unit: "roll" },
+      { name: "U-bar (carrying channel) 1-1/2\" 16ga (16' pc)", per: 1, basis: "area", unit: "pc", formula: "SF ÷ 4 ÷ 16 × 1.05", note: "every 4', 16' lengths, +5% laps" },
+      { name: "Furring channel 7/8\" 25ga (12' pc)", per: 1, basis: "area", unit: "pc", formula: "SF × 12 ÷ OC ÷ 12 × 1.05", note: "across the U-bar at the spacing, 12' lengths, +5% laps" },
+      { name: "Pencil rod 1/4\" (12' pc)", per: 1, basis: "area", unit: "pc", hanger: "pencil", formula: "ceil(SF ÷ 16) × (PLENUM + 1) ÷ 12", note: "one every 4' × 4', deck to ceiling + 1'" },
+      { name: "Threaded rod 3/8\" (10' pc)", per: 1, basis: "area", unit: "pc", hanger: "threaded", formula: "ceil(SF ÷ 16) × (PLENUM + 1) ÷ 10", note: "one every 4' × 4', deck to ceiling + 1'" },
+      { name: "Threaded rod suspension clip", per: 1, basis: "area", unit: "ea", hanger: "threaded", formula: "ceil(SF ÷ 16)", note: "one per threaded rod" },
+      { name: "Deck anchor / rod attachment", per: 1, basis: "area", unit: "ea", formula: "ceil(SF ÷ 16)", note: "one per hanger" },
+      { name: "Tie wire 18ga (roll)", per: 1000, basis: "area", unit: "roll", note: "furring to U-bar" },
+      { name: "Perimeter channel / wall angle (10' pc)", per: 1, basis: "perimeter", unit: "pc", formula: "PERIM ÷ 10 × 1.05", note: "around the ceiling edge" },
       { name: "Gypsum board 5/8\" Type X ceiling, 4×12", per: boardPer(1), basis: "area", unit: "sheet", scale: "layers", layers_base: 1, note: "incl. 10% waste" },
       { name: "Screws, 1-1/4\" Type S (box of 1,000)", per: 750, basis: "area", unit: "box", note: "≈1.3 screws per SF" },
       { name: "Joint tape, paper (500' roll)", per: 1350, basis: "area", unit: "roll" },

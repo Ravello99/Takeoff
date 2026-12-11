@@ -13,7 +13,6 @@ import TakeoffCanvas from "../../pages/TakeoffCanvas.jsx";
 import { setActiveStore } from "../../lib/store.js";
 import { createServerStore } from "../../lib/serverStore.js";
 import { api, enc, onSignedOut, setProjectContext } from "../../lib/vanguardApi.js";
-import AssembliesPage from "./AssembliesPage.jsx";
 import MaterialsPage from "./MaterialsPage.jsx";
 import "../../styles/vanguardPages.css";
 
@@ -206,7 +205,6 @@ function TopBar({ user, onSignOut }) {
       <Link to="/" className="vp-brand"><Logo /><strong>Vanguard</strong><em>Takeoff</em></Link>
       <nav className="vp-nav">
         <Link to="/">Projects</Link>
-        <Link to="/assemblies">Pre-Made Assemblies</Link>
         <Link to="/materials">Materials</Link>
         {user.role === "admin" && <Link to="/team">Team</Link>}
       </nav>
@@ -888,7 +886,8 @@ export default function ServerRoot({ initial }) {
       ) : (<>
         <Route path="/project/:id" element={<ProjectCanvas />} />
         <Route path="/" element={<><TopBar user={user} onSignOut={signOut} /><ProjectsPage user={user} /></>} />
-        <Route path="/assemblies" element={<><TopBar user={user} onSignOut={signOut} /><AssembliesPage /></>} />
+        {/* the pre-made assembly set is gone: each job builds its own (Assemblies tab) */}
+        <Route path="/assemblies" element={<Navigate to="/materials" replace />} />
         <Route path="/materials" element={<><TopBar user={user} onSignOut={signOut} /><MaterialsPage /></>} />
         <Route path="/team" element={user.role === "admin" ? <><TopBar user={user} onSignOut={signOut} /><TeamPage user={user} emailEnabled={emailEnabled} onEmailChanged={refreshStatus} /></> : <Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />

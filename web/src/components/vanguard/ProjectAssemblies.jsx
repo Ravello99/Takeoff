@@ -3,7 +3,7 @@
 // their materials, edited in one table: wall height, how high the drywall goes
 // (to deck, ceiling + 1', or a set height — fire-rated walls always to deck),
 // sides boarded, layers per side, insulation and its height, waste.
-// Changes apply to this project only; the company's pre-made set is untouched.
+// Changes apply to this project only.
 import { useEffect, useMemo, useState } from "react";
 import { ConditionAppearanceEditor } from "../TakeoffsPanel.jsx";
 import { CATEGORY_LABELS } from "../../lib/specScan.js";
@@ -39,7 +39,6 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
     const t = setTimeout(() => document.querySelector(`[data-pa-row="${CSS.escape(focusId)}"]`)?.scrollIntoView({ block: "center" }), 50);
     return () => clearTimeout(t);
   }, [focusId]);
-  const [adding, setAdding] = useState(false);
   const totals = useMemo(() => new Map(conditionTotals(conditions, shapes).map((t) => [t.id, t])), [conditions, shapes]);
   const usedCount = conditions.filter((c) => usedCondIds.has(c.id)).length;
   const q = query.trim().toLowerCase();
@@ -170,19 +169,6 @@ export default function ProjectAssemblies({ conditions, shapes, usedCondIds, tem
         </div>
         <input className="pa-search" placeholder="Find an assembly…" value={query} onChange={(e) => setQuery(e.target.value)} />
         {onLinkPrices && <button className="pa-btn" onClick={onLinkPrices} title="Match every material line to the price list">Link prices{unpricedCount > 0 && <span style={{ marginLeft: 6, color: "#a3401f" }}>· {unpricedCount} unpriced</span>}</button>}
-        <div className="pa-add">
-          <button className="pa-btn" onClick={() => setAdding((v) => !v)} aria-expanded={adding}>+ Add from library</button>
-          {adding && (
-            <div className="pa-add-menu">
-              {templates.length === 0 && <p className="pa-muted">The company library is empty — assemblies come from Read schedule.</p>}
-              {templates.map((t, i) => (
-                <button key={i} onClick={() => { onApplyTemplate(t); setAdding(false); setScope("all"); }}>
-                  <span className="pa-swatch" style={{ background: t.color || "#888" }} /><b>{t.finish_tag}</b><small>{t.spec?.description || ""}</small>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
       </div>
 
       <div className="pa-body">

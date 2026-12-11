@@ -14,7 +14,7 @@ const AI_TIP = {
 
 export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onTakeoffs, takeoffsOpen,
   onPremium, onWork, workOpen, workButtonRef, pending, running, onReport, onProposal = null, onFocus, onClassic,
-  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false, aiStatus = "off", onAiChat = null, aiChatOpen = false }) {
+  onControls, controlsOpen, onSearch, pinControl, panelTools, layoutMenu, helpMenu, fileMenu, scaleMenu, conditionControl, aids, history, action, simple = false, onProjects, onAssemblies, moreItems = null, presence = null, onProjectAssemblies, projectAssembliesOpen = false, onAssemblyBuilder = null, assemblyBuilderOpen = false, aiStatus = "off", onAiChat = null, aiChatOpen = false }) {
   // One calm header in every mode: where you are, the three places you go
   // (projects, sheets, takeoffs), search, add plans, Report. Everything else —
   // files, review, markups, layout, help — lives in More, so the row never
@@ -36,6 +36,7 @@ export function WorkspaceChrome({ title, onOpen, onNavigate, navigationOpen, onT
         {onProjects && <button type="button" onClick={onProjects} title="Back to all projects (your work is saved)"><Icon name="chevronLeft" size={14} />Projects</button>}
         <button type="button" aria-pressed={navigationOpen} onClick={onNavigate} title="The sheets in this plan set"><Icon name="sheets" size={16} />Sheets</button>
         <button type="button" aria-pressed={takeoffsOpen} onClick={onTakeoffs} title="Your takeoffs — quantities on the plan"><Icon name="product" size={16} />Takeoffs</button>
+        {onAssemblyBuilder && <button type="button" aria-pressed={assemblyBuilderOpen} onClick={onAssemblyBuilder} title="Assemblies — this job's assemblies: drag in materials, prices, formulas and labor"><Icon name="product" size={16} />Assemblies</button>}
         {onProjectAssemblies && <button type="button" aria-pressed={projectAssembliesOpen} onClick={onProjectAssemblies} title="Estimate details — every assembly's settings, conditions and materials, to check before the proposal"><Icon name="sliders" size={16} />Estimate details</button>}
       </nav>
       <div className="calm-header-actions">
